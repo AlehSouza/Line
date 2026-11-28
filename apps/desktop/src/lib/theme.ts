@@ -2,16 +2,16 @@
 export type ThemeId = 'padrao' | 'escuro' | 'claro' | 'carmesim' | 'pink' | 'pink-escuro' | 'azul-pastel' | 'verde-pastel' | 'daltonico' | 'personalizado';
 
 export const THEMES: { id: ThemeId; label: string; hint: string; colors: [string, string, string, string] }[] = [
-  { id: 'padrao', label: 'Padrão', hint: 'Grafite com violeta', colors: ['#0a0a0c', '#16161a', '#1d1d22', '#7c6af2'] },
-  { id: 'escuro', label: 'Escuro', hint: 'Preto quase total', colors: ['#000000', '#08080a', '#111114', '#7c6af2'] },
-  { id: 'claro', label: 'Claro', hint: 'Fundo branco', colors: ['#e4e4ea', '#ffffff', '#f2f2f6', '#5b4ae0'] },
+  { id: 'padrao', label: 'Padrão', hint: 'Grafite com violeta', colors: ['#0a0a0c', '#16161a', '#1d1d22', '#5e3ed2'] },
+  { id: 'escuro', label: 'Escuro', hint: 'Preto quase total', colors: ['#000000', '#08080a', '#111114', '#5e3ed2'] },
+  { id: 'claro', label: 'Claro', hint: 'Fundo branco', colors: ['#e4e4ea', '#ffffff', '#f2f2f6', '#5e3ed2'] },
   { id: 'carmesim', label: 'Carmesim', hint: 'Vinho com vermelho', colors: ['#0e0708', '#1c0e11', '#251417', '#dc2f4b'] },
   { id: 'pink', label: 'Pink', hint: 'Rosa pastel', colors: ['#f6d9e4', '#fff5f8', '#fdecf2', '#d6336c'] },
   { id: 'pink-escuro', label: 'Pink escuro', hint: 'Ameixa com rosa', colors: ['#140a10', '#21111a', '#2b1621', '#e8478a'] },
   { id: 'azul-pastel', label: 'Azul pastel', hint: 'Campo de flores azuis', colors: ['#cfe4f5', '#f4f8fc', '#e6f1fb', '#3a8fd6'] },
   { id: 'verde-pastel', label: 'Verde pastel', hint: 'Floresta com cachoeira', colors: ['#d3e8c6', '#f5f9ea', '#e8f2dc', '#4f9a5a'] },
   { id: 'daltonico', label: 'Daltônico', hint: 'Cores seguras para daltonismo', colors: ['#0a0a0c', '#16161a', '#56b4e9', '#e69f00'] },
-  { id: 'personalizado', label: 'Personalizado', hint: 'Você escolhe as cores', colors: ['#0a0a0c', '#16161a', '#1d1d22', '#7c6af2'] },
+  { id: 'personalizado', label: 'Personalizado', hint: 'Você escolhe as cores', colors: ['#0a0a0c', '#16161a', '#1d1d22', '#5e3ed2'] },
 ];
 
 export const THEME_KEY = 'line:theme';
@@ -47,7 +47,7 @@ export const DEFAULT_CUSTOM: CustomColors = {
   fg: '#ededf0',
   soft: '#b5b5bf',
   muted: '#84848f',
-  accent: '#7c6af2',
+  accent: '#5e3ed2',
   'on-accent': '#ffffff',
   danger: '#f2555a',
   online: '#3fbf7f',

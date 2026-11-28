@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import './globals.css';
 import { DialogHost } from '@/components/Dialogs';
 import { TooltipHost } from '@/components/Tooltip';
+import { liteBootScript } from '@/lib/liteBoot';
 import { themeBootScript } from '@/lib/theme';
 
 export const metadata: Metadata = {
@@ -15,6 +16,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html lang="pt-BR" suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeBootScript }} />
+        <script dangerouslySetInnerHTML={{ __html: liteBootScript }} />
       </head>
       <body>
         {children}

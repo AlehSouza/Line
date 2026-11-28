@@ -13,7 +13,7 @@ import { api } from '@/lib/api';
 import { actions, useLine } from '@/lib/store';
 import { useMusic } from '@/lib/music';
 import { joinVoice, leaveVoice, toggleCamera, useVoice } from '@/lib/voice';
-import { Avatar, Button, cx, Icons, Input, presenceLabel } from './ui';
+import { Avatar, Button, CountBadge, cx, Icons, Input, presenceLabel } from './ui';
 import { StreamPreview } from './Voice';
 import { confirmDialog, showError } from './Dialogs';
 import { openContextMenu, openMenuAt, type MenuEntry } from './ContextMenu';
@@ -60,7 +60,7 @@ export function FriendsView() {
               )}
             >
               {t.label}
-              {!!t.badge && <span className="rounded-full bg-danger px-1.5 text-xs leading-5 font-bold text-white">{t.badge}</span>}
+              <CountBadge count={t.badge ?? 0} />
             </button>
           ))}
           <button
@@ -152,7 +152,7 @@ export function FriendRequestsView() {
             {t.label}
             {t.count > 0 &&
               (t.id === 'incoming' ? (
-                <span className="rounded-full bg-danger px-1.5 text-xs leading-5 font-bold text-white">{t.count}</span>
+                <CountBadge count={t.count} />
               ) : (
                 <span className="text-sm text-muted">({t.count})</span>
               ))}
@@ -301,26 +301,16 @@ function FriendRow({ friend }: { friend: Friend }) {
 
 function PendingRow({ friend, spam }: { friend: Friend; spam?: boolean }) {
   const { user, state } = friend;
-  const activity = useActivity(user);
+  // Sem amizade, sem status: quem está pendente não vê nem mostra presença, status ou atividade.
   const request = state === 'incoming' ? 'Pedido recebido' : 'Pedido enviado';
   return (
     <div className="group flex items-center gap-3 border-t border-edge px-2 py-2.5 hover:bg-hover">
-      <Avatar name={user.displayName} color={user.avatarColor} src={user.avatarUrl} size={36} presence={user.presence} ring="main" />
+      <Avatar name={user.displayName} color={user.avatarColor} src={user.avatarUrl} size={36} ring="main" />
       <div className="min-w-0 flex-1">
         <p className="truncate font-semibold">
           {user.displayName} <span className="hidden text-sm font-normal text-muted group-hover:inline">@{user.username}</span>
         </p>
-        <p className="flex min-w-0 items-center gap-1 truncate text-sm text-muted">
-          {activity ? (
-            <>
-              <span className="shrink-0 text-accent">{activity.icon}</span>
-              <span className="truncate">{activity.line}</span>
-            </>
-          ) : (
-            <span className="truncate">{user.customStatus || presenceLabel[user.presence]}</span>
-          )}
-          <span className="shrink-0">· {request}</span>
-        </p>
+        <p className="truncate text-sm text-muted">{request}</p>
       </div>
       {state === 'incoming' && (
         <IconButton
@@ -585,16 +575,16 @@ function AddFriend() {
   }
 
   return (
-    <form onSubmit={submit} className="max-w-2xl space-y-3">
+    <form onSubmit={submit} className="w-full space-y-3">
       <h2 className="font-bold uppercase">Adicionar amigo</h2>
       <p className="text-sm text-muted">Digite o nome de usuário da pessoa (o que aparece depois do @).</p>
-      <div className="flex gap-2 rounded-xl border border-edge bg-rail p-2 focus-within:border-accent">
+      <div className="flex w-full items-center gap-2">
         <Input
           autoFocus
           value={username}
           onChange={(e) => setUsername(e.target.value)}
           placeholder="nome_de_usuario"
-          className="border-0 bg-transparent"
+          className="min-w-0 flex-1"
         />
         <Button type="submit" disabled={!username.trim()}>
           Enviar pedido

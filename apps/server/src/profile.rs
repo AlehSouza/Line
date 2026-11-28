@@ -150,7 +150,7 @@ async fn update_extras(State(app): S, Me(me): Me, b: Bytes) -> Res {
             app.to_user(&me, "self:update", &user);
         }
         if let Some(public) = q.public_user(&me) {
-            app.to_users(&q.audience_of(&me), "user:update", &public);
+            app.user_updated(&q, &public);
         }
     }
     ok(extras_json(&q, &me))

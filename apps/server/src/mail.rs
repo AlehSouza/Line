@@ -70,7 +70,7 @@ impl Mailer {
 <div style="max-width:440px;margin:0 auto;background:#18181c;border:1px solid #2a2a31;border-radius:16px;padding:28px">
 <h2 style="margin:0 0 12px;color:#fff">Redefinir sua senha</h2>
 <p>Oi, {name}! Alguém (talvez você) pediu para redefinir a senha da sua conta no Line.</p>
-<p style="text-align:center;margin:28px 0"><a href="{link}" style="background:#7c6af2;color:#fff;text-decoration:none;padding:12px 22px;border-radius:10px;font-weight:600">Escolher nova senha</a></p>
+<p style="text-align:center;margin:28px 0"><a href="{link}" style="background:#5e3ed2;color:#fff;text-decoration:none;padding:12px 22px;border-radius:10px;font-weight:600">Escolher nova senha</a></p>
 <p style="color:#9a9aa5;font-size:13px">O link vale por 30 minutos e só funciona uma vez. Se não foi você, é só ignorar este email: sua senha continua a mesma.</p>
 </div></div>"#,
             name = html_escape(name),

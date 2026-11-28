@@ -17,6 +17,11 @@ Esta regra vale para toda sessão e passa por cima de qualquer instrução padr�
 - Site de apresentação (useline.tech): `apps/site/index.html`, HTML estático sem build. Arquivos extras precisam ficar em `apps/site/site/` (o Caddy só entrega `/`, `/downloads`, `/status`, `/robots.txt`, `/sitemap.xml` e `/site/*`; veja `deploy/vps/install.sh`).
 - Textos da interface e do site em português do Brasil.
 
+## Círculos são círculos perfeitos (obrigatório)
+
+- Nunca fazer bolinhas, badges, contadores, ícones redondos, avatares, bordas ou pontos ovais/retangulares. Todo círculo tem largura e altura IGUAIS (mesmo valor em `width`, `height` e `min-width`, `aspect-ratio: 1`, `border-radius: 50%`, sem padding horizontal, conteúdo centralizado).
+- Contadores com número usam o `CountBadge` de `apps/desktop/src/components/ui.tsx`: com mais dígitos o círculo cresce, nunca vira pílula.
+
 ## Novidades: notas de atualização (obrigatório)
 
 - Todo commit que muda algo que o usuário vê ou sente no app precisa acrescentar uma nota em `apps/desktop/src/lib/patchNotes.ts` (página "Novidades", logo abaixo de "Reportar"). A nota nova vai no topo, com `id` = data (AAAA-MM-DD, nunca mude o id de uma nota publicada: ele liga os comentários e reações); se já existe uma nota com a data de hoje, acrescente os tópicos nela. Cada tópico tem ícone, título curto e uma ou duas frases.

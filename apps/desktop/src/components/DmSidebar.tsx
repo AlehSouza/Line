@@ -7,7 +7,7 @@ import { hasUnseenPatchNote, markPatchNotesSeen } from '@/lib/patchNotes';
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '@/lib/api';
 import { actions, dmTitle, useLine } from '@/lib/store';
-import { Avatar, cx, Icons } from './ui';
+import { Avatar, CountBadge, cx, Icons } from './ui';
 import { confirmDialog, showError } from './Dialogs';
 import { useIncomingCount } from './FriendsView';
 import { isChannelMuted, mentionCount } from '@/lib/notify';
@@ -141,7 +141,7 @@ export function DmSidebar() {
           <Icons.Mail />
           <span className="flex-1 truncate text-left">Solicitações</span>
           {pending > 0 && (
-            <span className="rounded-full bg-danger px-1.5 text-xs leading-5 font-bold text-white">{pending}</span>
+            <CountBadge count={pending} />
           )}
         </button>
         <button

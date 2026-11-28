@@ -35,7 +35,7 @@ import {
 import { ensureServerLoaded, jumpToMessage } from '@/lib/session';
 import { actions, dmTitle, useLine, type LineState } from '@/lib/store';
 import { closeContextMenu, type MenuEntry } from './ContextMenu';
-import { Avatar, Button, cx, DefaultServerIcon, Icons, MessageSkeletons, Modal, Select } from './ui';
+import { Avatar, Button, CountBadge, cx, DefaultServerIcon, Icons, MessageSkeletons, Modal, Select } from './ui';
 
 const LEVELS: NotifyLevel[] = ['all', 'mentions', 'nothing'];
 
@@ -213,12 +213,7 @@ export function MutedIcon({ className }: { className?: string }) {
 
 /** Badge vermelho de menções (igual ao do ícone do servidor). */
 export function MentionBadge({ count, className }: { count: number; className?: string }) {
-  if (!count) return null;
-  return (
-    <span className={cx('min-w-[18px] rounded-full bg-danger px-1.5 text-center text-[11px] leading-[18px] font-bold text-white', className)}>
-      {count > 99 ? '99+' : count}
-    </span>
-  );
+  return <CountBadge count={count} size={18} className={className} />;
 }
 
 // ---------- modal "Configurações de notificação" do servidor ----------

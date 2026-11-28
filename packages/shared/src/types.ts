@@ -5,6 +5,18 @@ export type Presence = 'online' | 'idle' | 'dnd' | 'offline';
 
 export type ChannelType = 'text' | 'voice' | 'dm' | 'group_dm' | 'thread';
 
+/** Como a música do agente entra e sai. Campo ausente = padrão (tudo ligado, transição de 6 s). */
+export interface BotAudio {
+  /** Começa subindo o volume e termina baixando. */
+  fade: boolean;
+  /** Mistura o fim de uma música com o começo da próxima. */
+  crossfade: boolean;
+  /** 6 a 12 segundos. */
+  crossfadeSecs: number;
+  /** Abaixa a música enquanto alguém fala na chamada. */
+  duck: boolean;
+}
+
 export interface PublicUser {
   id: string;
   username: string;
@@ -22,7 +34,7 @@ export interface PublicUser {
   /** Tag de servidor que a pessoa exibe ao lado do nome. */
   tag?: { serverId: string; text: string; icon?: string | null; iconUrl?: string | null; style?: TagStyle | null } | null;
   /** Só para bots: cor do nome, cor da etiqueta, texto dela ("BOT" ou "B") e cor do anel de fala. */
-  botStyle?: { nameColor: string | null; tagColor: string | null; tagText: 'BOT' | 'B'; ringColor?: string | null; nowPlaying?: string | null; commandNotes?: Record<string, string> };
+  botStyle?: { nameColor: string | null; tagColor: string | null; tagText: 'BOT' | 'B'; ringColor?: string | null; nowPlaying?: string | null; commandNotes?: Record<string, string>; audio?: Partial<BotAudio> };
   /** Estilo do nome exibido (fonte, efeito e cores). */
   nameStyle?: NameStyle | null;
 }

@@ -14,7 +14,7 @@ import { TagIcon } from './ServerTag';
 import { Avatar, Button, cx, ErrorText, Field, Icons, Input } from './ui';
 import { EmojiInput } from './EmojiField';
 
-const COLORS = ['#7c6af2', '#f5c451', '#2b6cff', '#ff5a5f', '#8e4ec6', '#12a594', '#f76b15', '#d6409f', '#b5b5bf'];
+const COLORS = ['#5e3ed2', '#f5c451', '#2b6cff', '#ff5a5f', '#8e4ec6', '#12a594', '#f76b15', '#d6409f', '#b5b5bf'];
 
 /** Editor de perfil: o cartão do perfil completo, editável na hora, e ao lado as outras opções (salvas pelo botão). */
 export function ProfileEditor({ onSaved, onCancel }: { onSaved?: () => void; onCancel?: () => void }) {

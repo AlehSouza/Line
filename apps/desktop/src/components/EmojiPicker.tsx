@@ -10,7 +10,7 @@ type EmojiRow = [string, string, string];
 type EmojiGroup = { id: string; name: string; emojis: EmojiRow[] };
 
 /** Fonte para os emojis ficarem coloridos em qualquer sistema. */
-export const EMOJI_FONT = '"Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", "Twemoji Mozilla", sans-serif';
+export const EMOJI_FONT = '"Twemoji Country Flags", "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", "Twemoji Mozilla", sans-serif';
 
 // Cache dos emojis (emojibase, nomes em português): o seletor abre na hora com o que já está
 // na memória ou no armazenamento local e, em paralelo, confere a versão atual. Só troca a lista

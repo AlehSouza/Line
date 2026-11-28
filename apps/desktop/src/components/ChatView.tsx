@@ -96,10 +96,10 @@ export function ChatView({ channel }: { channel: Channel }) {
           </>
         )}
         <div className="ml-auto flex items-center gap-1">
-          {isDm ? <DmHeaderActions channel={channel} /> : !channel.id.startsWith('draft:') && <PinsButton channel={channel} canPin={canPin} />}
-          {!isDm && <MobileMembersButton />}
-          {/* No navegador não há barra de título: a caixa de entrada fica aqui. */}
-          {typeof window !== 'undefined' && !window.line?.window && <InboxButton size={20} className="rounded-md p-1.5 text-soft hover:bg-hover" />}
+          {isDm ? <DmHeaderActions channel={channel} /> : !news && !channel.id.startsWith('draft:') && <PinsButton channel={channel} canPin={canPin} />}
+          {!isDm && !news && <MobileMembersButton />}
+          {/* No navegador não há barra de título: a caixa de entrada fica aqui. Nos comentários das Novidades não aparece. */}
+          {!news && typeof window !== 'undefined' && !window.line?.window && <InboxButton size={20} className="rounded-md p-1.5 text-soft hover:bg-hover" />}
         </div>
       </header>
       {isDm && callActive && <VoiceStage channel={channel} compact />}
@@ -2389,15 +2389,18 @@ export function Composer({ channel, placeholder, ref: handle, onSent }: { channe
         )}
         </div>
       </div>
-      <div className="h-5 px-1 pt-0.5 text-xs text-soft">
-        {typers.length > 0 && (
-          <span className="flex items-center gap-1.5">
-            <TypingDots />
-            <strong>{typers.slice(0, 3).join(', ')}</strong>
-            {typers.length === 1 ? ' está digitando…' : ' estão digitando…'}
-          </span>
-        )}
-      </div>
+      {/* Nos comentários das Novidades não há aviso de digitação: nada de espaço reservado embaixo da caixa. */}
+      {!(channel.base === 'news' && !channel.serverId) && (
+        <div className="h-5 px-1 pt-0.5 text-xs text-soft">
+          {typers.length > 0 && (
+            <span className="flex items-center gap-1.5">
+              <TypingDots />
+              <strong>{typers.slice(0, 3).join(', ')}</strong>
+              {typers.length === 1 ? ' está digitando…' : ' estão digitando…'}
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
 }

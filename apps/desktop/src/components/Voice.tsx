@@ -14,6 +14,17 @@ import { actions, displayNameIn, dmTitle, useLine } from '@/lib/store';
 import { StyledName } from '@/lib/nameStyle';
 import {
   clearVoiceError,
+  cameraFpsAt,
+  cameraKbps,
+  cameraLabel,
+  cameraOptions,
+  type CameraModes,
+  cameraSourceTrack,
+  setCameraEffect,
+  cameraVideo,
+  fitCameraQuality,
+  probeCameraModes,
+  setCameraQuality,
   type Fps,
   joinVoice,
   leaveVoice,
@@ -56,6 +67,19 @@ import { ScreenStatsPanel } from './ScreenStatsPanel';
 import { toggleScreenStats, useScreenStats } from '@/lib/screenStats';
 import { hasNativeScreen, listScreenSources, type ScreenSource } from '@/lib/nativeScreen';
 import { ChannelBackdrop } from './ChannelLook';
+import { Ban, Droplet, Droplets, ImagePlus, Sparkle } from 'lucide-react';
+import {
+  addPersonalBackground,
+  type CameraBackground,
+  type CameraEffect,
+  CameraFx,
+  loadPersonalBackgrounds,
+  MAX_PERSONAL,
+  NATURE_BACKGROUNDS,
+  preloadCameraFx,
+  PRO_BACKGROUNDS,
+  removePersonalBackground,
+} from '@/lib/cameraFx';
 
 /** Ping até o servidor (useline.tech), medido a cada 5 s com uma requisição leve. */
 function usePing(active: boolean) {
@@ -1495,8 +1519,14 @@ export function VoiceControls({ large }: { large?: boolean }) {
 /** Escolhe resolução e fps antes de abrir o seletor de tela do sistema. */
 const CAMERA_KEY = 'line.cameraId';
 
-/** Escolher a câmera com prévia ao vivo antes de entrar na chamada. Fechar sem confirmar solta a câmera. */
+/**
+ * Escolher a câmera com prévia ao vivo antes de entrar na chamada. Fechar sem confirmar solta a câmera.
+ * Com a câmera já ligada, mostra ela mesma: troca de câmera, qualidade e FPS valem na hora.
+ */
 export function CameraModal({ onClose }: { onClose: () => void }) {
+  const [liveCam] = useState(() => useVoice.getState().camera);
+  const camera = useVoice((v) => v.camera);
+  useVoice((v) => v.mediaRev);
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
   const [deviceId, setDeviceId] = useState<string>(() => {
     try {
@@ -1505,19 +1535,39 @@ export function CameraModal({ onClose }: { onClose: () => void }) {
       return '';
     }
   });
-  const [stream, setStream] = useState<MediaStream | null>(null);
+  const [stream, setStream] = useState<MediaStream | null>(liveCam);
   const [error, setError] = useState('');
+  const [fxOpen, setFxOpen] = useState(false);
+  // "Efeitos" só aparece depois que a câmera abriu e a qualidade/FPS foram identificadas.
+  const [fxReady, setFxReady] = useState(false);
+  // A coluna só monta na primeira abertura (carrega o recorte) e fica montada para fechar animando.
+  const [fxMounted, setFxMounted] = useState(false);
+  useEffect(() => {
+    if (fxOpen) setFxMounted(true);
+  }, [fxOpen]);
+  const effect = useVoice((v) => v.cameraEffect);
   const handed = useRef(false);
   const current = useRef<MediaStream | null>(null);
 
+  // Desligaram a câmera com a janela aberta (modo ligada): fecha.
   useEffect(() => {
+    if (liveCam && !camera) onClose();
+  }, [liveCam, camera, onClose]);
+
+  useEffect(() => {
+    if (!liveCam) return;
+    navigator.mediaDevices
+      .enumerateDevices()
+      .then((all) => setCameras(all.filter((d) => d.kind === 'videoinput')))
+      .catch(() => {});
+  }, [liveCam]);
+
+  useEffect(() => {
+    if (liveCam) return;
     let alive = true;
     setError('');
     navigator.mediaDevices
-      .getUserMedia({
-        video: { deviceId: deviceId ? { exact: deviceId } : undefined, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
-        audio: false,
-      })
+      .getUserMedia({ video: cameraVideo(deviceId || null), audio: false })
       .then(async (s) => {
         if (!alive) return s.getTracks().forEach((t) => t.stop());
         current.current?.getTracks().forEach((t) => t.stop());
@@ -1535,7 +1585,7 @@ export function CameraModal({ onClose }: { onClose: () => void }) {
     return () => {
       alive = false;
     };
-  }, [deviceId]);
+  }, [deviceId, liveCam]);
 
   // Fechou sem confirmar: solta a câmera.
   useEffect(
@@ -1545,7 +1595,39 @@ export function CameraModal({ onClose }: { onClose: () => void }) {
     [],
   );
 
-  const activeId = stream?.getVideoTracks()[0]?.getSettings().deviceId ?? deviceId;
+  // Trilha crua (qualidade e nome da câmera); com a câmera ligada e efeito, a da chamada é outra.
+  const track = liveCam ? cameraSourceTrack() : (stream?.getVideoTracks()[0] ?? null);
+  const activeId = track?.getSettings().deviceId ?? deviceId;
+
+  // Prévia com o efeito antes de ligar (ligada, a própria câmera da chamada já vem com ele).
+  const fx = useRef<{ fx: CameraFx; track: MediaStreamTrack } | null>(null);
+  const [fxStream, setFxStream] = useState<MediaStream | null>(null);
+  useEffect(() => {
+    if (liveCam) return;
+    if (!track || effect === 'none') {
+      fx.current?.fx.stop();
+      fx.current = null;
+      setFxStream(null);
+      return;
+    }
+    if (fx.current?.track === track) {
+      fx.current.fx.setEffect(effect);
+      return;
+    }
+    fx.current?.fx.stop();
+    const next = new CameraFx(track, effect);
+    fx.current = { fx: next, track };
+    setFxStream(new MediaStream([next.output]));
+  }, [liveCam, track, effect]);
+  useEffect(() => () => fx.current?.fx.stop(), []);
+  const shown = liveCam ? stream : (fxStream ?? stream);
+  const pickCamera = (id: string) => {
+    if (!liveCam) return setDeviceId(id);
+    try {
+      localStorage.setItem(CAMERA_KEY, id);
+    } catch {}
+    if (id !== activeId) void switchCamera(id);
+  };
   const confirm = () => {
     if (!stream) return;
     handed.current = true;
@@ -1558,43 +1640,314 @@ export function CameraModal({ onClose }: { onClose: () => void }) {
 
   return (
     <Modal
-      title="Transmitir câmera"
-      subtitle="Confira como você vai aparecer antes de entrar."
+      title={liveCam ? 'Câmera' : 'Transmitir câmera'}
+      subtitle={liveCam ? 'Mude a câmera, a qualidade e o FPS sem desligar.' : 'Confira como você vai aparecer antes de entrar.'}
       onClose={onClose}
-      width={520}
+      width={fxOpen ? 890 : 570}
+      fixedBody
+      headerAction={
+        <button
+          onClick={() => setFxOpen((o) => !o)}
+          disabled={!fxReady}
+          aria-hidden={!fxReady}
+          className={cx(
+            'flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm font-semibold transition-[color,background-color,border-color,opacity] duration-300 ease-out',
+            fxReady ? 'opacity-100' : 'pointer-events-none opacity-0',
+            fxOpen || effect !== 'none' ? 'border-accent bg-accent/15 text-fg' : 'border-edge text-soft hover:bg-hover hover:text-fg',
+          )}
+        >
+          <Sparkle size={15} strokeWidth={2} fill="currentColor" aria-hidden /> Efeitos
+        </button>
+      }
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Cancelar
-          </Button>
-          <Button onClick={confirm} disabled={!stream}>
-            <Icons.Video size={16} /> Ligar câmera
-          </Button>
-        </>
+        liveCam ? (
+          <Button onClick={onClose}>Pronto</Button>
+        ) : (
+          <>
+            <Button variant="ghost" onClick={onClose}>
+              Cancelar
+            </Button>
+            <Button onClick={confirm} disabled={!stream}>
+              <Icons.Video size={16} /> Ligar câmera
+            </Button>
+          </>
+        )
       }
     >
-      <div className="space-y-4">
+      <div className="flex min-h-0 flex-1 max-md:flex-col max-md:gap-5 max-md:overflow-y-auto">
+      <div className="min-w-0 flex-1 space-y-4 max-md:flex-none md:max-w-[522px]">
         <div className="flex aspect-video items-center justify-center overflow-hidden rounded-xl bg-black">
-          {stream ? <Video stream={stream} mirror /> : <p className="text-sm text-muted">{error || 'Abrindo a câmera…'}</p>}
+          {shown ? <Video stream={shown} mirror /> : <p className="text-sm text-muted">{error || 'Abrindo a câmera…'}</p>}
         </div>
         {cameras.length > 0 && (
           <div>
             <span className="mb-1.5 block text-xs font-bold tracking-wide text-muted uppercase">Câmera</span>
             <Select
               value={activeId}
-              onChange={setDeviceId}
+              onChange={pickCamera}
               options={cameras.map((c, i) => ({ value: c.deviceId, label: c.label || `Câmera ${i + 1}` }))}
             />
           </div>
         )}
+        <CameraQualityPicker track={track} onReady={() => setFxReady(true)} />
+      </div>
+      {/* Gaveta: abre deslizando junto com a janela; a altura é a da câmera e a lista rola por dentro. */}
+      <div
+        className={cx(
+          'relative min-h-0 shrink-0 overflow-hidden transition-[width,opacity] duration-300 ease-out max-md:w-full',
+          fxOpen ? 'w-[320px] opacity-100' : 'pointer-events-none w-0 opacity-0 max-md:hidden',
+        )}
+      >
+        {fxMounted && <CameraEffectsPanel />}
+      </div>
       </div>
     </Modal>
+  );
+}
+
+/** Coluna de efeitos: desfoques, seus fundos (até 6) e sugestões de Profissional e Natureza. */
+function CameraEffectsPanel() {
+  const effect = useVoice((v) => v.cameraEffect);
+  const [personal, setPersonal] = useState<CameraBackground[]>(() => loadPersonalBackgrounds());
+  const [failed, setFailed] = useState(false);
+  const file = useRef<HTMLInputElement>(null);
+  // Barra só quando falta espaço de verdade: sobras de poucos pixels não mostram a barra.
+  const box = useRef<HTMLElement>(null);
+  const [scroll, setScroll] = useState(false);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const check = () => setScroll(el.scrollHeight - el.clientHeight > 6);
+    check();
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    for (const child of Array.from(el.children)) ro.observe(child);
+    return () => ro.disconnect();
+  }, [personal.length, failed]);
+  useEffect(() => {
+    let alive = true;
+    void preloadCameraFx().then((ok) => alive && setFailed(!ok));
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const pick = (e: CameraEffect) => setCameraEffect(e);
+  const add = async (f: File | undefined) => {
+    if (!f) return;
+    const r = await addPersonalBackground(f);
+    if (typeof r === 'string') return toast(r, 'error');
+    setPersonal(r);
+    const last = r[r.length - 1];
+    if (last) pick(`img:${last.id}`);
+  };
+  const remove = (id: string) => {
+    setPersonal(removePersonalBackground(id));
+    if (effect === `img:${id}`) pick('none');
+  };
+  const tile = (active: boolean) =>
+    cx(
+      'relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-lg border-2 bg-raise transition-colors',
+      active ? 'border-accent' : 'border-transparent hover:border-edge',
+    );
+  const title = (t: string, extra?: string) => (
+    <p className="mb-2 flex items-center justify-between text-xs font-bold tracking-wide text-muted uppercase">
+      {t}
+      {extra && <span className="font-semibold normal-case">{extra}</span>}
+    </p>
+  );
+  const blurTile = (e: CameraEffect, label: string, Icon: typeof Ban) => (
+    <button key={e} onClick={() => pick(e)} title={label} className="min-w-0 text-center">
+      <span className={tile(effect === e)}>
+        <Icon size={20} strokeWidth={2} className={effect === e ? 'text-accent' : 'text-soft'} aria-hidden />
+      </span>
+      <span className="mt-1 block truncate text-[11px] text-soft">{label}</span>
+    </button>
+  );
+  const imageTile = (b: CameraBackground, removable = false) => (
+    <div key={b.id} className="group relative min-w-0">
+      <button onClick={() => pick(`img:${b.id}`)} title={b.name} className={tile(effect === `img:${b.id}`)}>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={b.src} alt="" loading="lazy" className="h-full w-full object-cover" />
+      </button>
+      {removable && (
+        <button
+          onClick={() => remove(b.id)}
+          title="Remover fundo"
+          className="absolute top-1 right-1 flex size-5 min-h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-black/70 p-0 leading-none text-white opacity-0 transition-opacity group-hover:opacity-100 hover:bg-danger max-md:opacity-100"
+          style={{ aspectRatio: '1 / 1' }}
+        >
+          <Icons.X size={12} />
+        </button>
+      )}
+    </div>
+  );
+
+  return (
+    <aside
+      ref={box}
+      className={cx(
+        'absolute inset-y-0 left-5 w-[300px] space-y-5 overflow-y-auto border-l border-edge pr-1 pl-5',
+        // Só esconde a barra (sem mudar a largura): mudar a largura mexia na altura e a barra piscava.
+        !scroll && '[&::-webkit-scrollbar-thumb]:!bg-transparent',
+        'max-md:static max-md:w-full max-md:overflow-visible max-md:border-l-0 max-md:pl-0',
+      )}
+    >
+      {failed && (
+        <div className="flex items-start gap-2 rounded-xl border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-xs">
+          <Icons.Warning size={15} className="mt-0.5 shrink-0 text-amber-400" />
+          <p>Não deu para carregar os efeitos neste aparelho. A câmera continua funcionando sem eles.</p>
+        </div>
+      )}
+      <section>
+        {title('Desfoques')}
+        <div className="grid grid-cols-3 gap-2">
+          {blurTile('none', 'Nenhum', Ban)}
+          {blurTile('blur-light', 'Desfoque leve', Droplet)}
+          {blurTile('blur', 'Desfoque', Droplets)}
+        </div>
+      </section>
+      <section>
+        {title('Pessoal', `${personal.length}/${MAX_PERSONAL}`)}
+        <div className="grid grid-cols-3 gap-2">
+          {personal.map((b) => imageTile(b, true))}
+          {personal.length < MAX_PERSONAL && (
+            <button
+              onClick={() => file.current?.click()}
+              title="Adicionar uma imagem sua"
+              className="flex aspect-video w-full items-center justify-center rounded-lg border-2 border-dashed border-edge text-soft transition-colors hover:border-accent hover:text-fg"
+            >
+              <ImagePlus size={18} strokeWidth={2} aria-hidden />
+            </button>
+          )}
+        </div>
+        <p className="mt-1.5 text-[11px] text-muted">
+          {personal.length >= MAX_PERSONAL
+            ? 'Você chegou ao limite de 6 fundos. Remova um para adicionar outro.'
+            : 'Até 6 imagens suas. Elas ficam só neste aparelho.'}
+        </p>
+        <input
+          ref={file}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => {
+            void add(e.target.files?.[0]);
+            e.target.value = '';
+          }}
+        />
+      </section>
+      <section>
+        {title('Profissional')}
+        <div className="grid grid-cols-3 gap-2">{PRO_BACKGROUNDS.map((b) => imageTile(b))}</div>
+      </section>
+      <section>
+        {title('Natureza')}
+        <div className="grid grid-cols-3 gap-2">{NATURE_BACKGROUNDS.map((b) => imageTile(b))}</div>
+      </section>
+    </aside>
+  );
+}
+
+/** Resolução e FPS da câmera, só com o que ela entrega de verdade (testada na primeira vez). */
+function CameraQualityPicker({ track, onReady }: { track: MediaStreamTrack | null; onReady?: () => void }) {
+  const quality = useVoice((v) => v.cameraQuality);
+  // undefined = ainda testando; null = não deu para testar (fica com uma lista padrão).
+  const [modes, setModes] = useState<CameraModes | null | undefined>(undefined);
+  useEffect(() => {
+    if (!track) return;
+    let alive = true;
+    setModes(undefined);
+    void probeCameraModes(track).then((m) => {
+      if (!alive) return;
+      setModes(m);
+      onReady?.();
+      const q = useVoice.getState().cameraQuality;
+      const fit = fitCameraQuality(q, m);
+      void setCameraQuality(fit, track);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [track]);
+
+  if (!track) return null;
+  if (modes === undefined)
+    return (
+      <p className="flex items-center gap-2 text-sm text-muted">
+        <Icons.Refresh size={14} className="animate-spin" /> Vendo até onde a sua câmera vai…
+      </p>
+    );
+
+  const { heights, fps: fpsList } = cameraOptions(modes);
+  const fpsOk = (f: number, h: number) => f <= cameraFpsAt(modes, h) + 1;
+  /** Maior resolução que ainda dá esse FPS. */
+  const topFor = (f: number) => heights.filter((h) => fpsOk(f, h)).pop();
+  const pickHeight = (h: number) => {
+    const fps = fpsOk(quality.fps, h) ? quality.fps : fpsList.filter((f) => fpsOk(f, h)).pop() ?? fpsList[0];
+    void setCameraQuality({ height: h, fps }, track);
+  };
+  const pickFps = (f: number) => {
+    const h = fpsOk(f, quality.height) ? quality.height : topFor(f);
+    if (h) void setCameraQuality({ height: h, fps: f }, track);
+  };
+  const maxH = heights[heights.length - 1];
+  // FPS que a webcam só dá em resoluções menores que a máxima.
+  const limits = fpsList.flatMap((f) => {
+    const top = topFor(f);
+    return top && top < maxH ? [{ fps: f, top }] : [];
+  });
+  const mbps = (cameraKbps(quality) / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1 });
+  const highFps = quality.fps > 30 ? quality.fps : fpsList.find((f) => f > 30);
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-3">
+        <div className="min-w-0">
+          <span className="mb-1.5 block text-xs font-bold tracking-wide text-muted uppercase">Qualidade</span>
+          <Select
+            value={String(quality.height)}
+            onChange={(v) => pickHeight(Number(v))}
+            options={heights.map((h) => ({ value: String(h), label: cameraLabel(h) }))}
+          />
+        </div>
+        <div className="min-w-0">
+          <span className="mb-1.5 block text-xs font-bold tracking-wide text-muted uppercase">Taxa de quadros</span>
+          <Select
+            value={String(quality.fps)}
+            onChange={(v) => pickFps(Number(v))}
+            options={fpsList.map((f) => {
+              const top = topFor(f);
+              return { value: String(f), label: fpsOk(f, quality.height) || !top ? `${f} FPS` : `${f} FPS (até ${cameraLabel(top)})` };
+            })}
+          />
+        </div>
+      </div>
+      {limits.map(({ fps, top }) => (
+        <div key={fps} className="flex items-start gap-3 rounded-xl border border-amber-400/40 bg-amber-400/10 px-3 py-2.5 text-sm">
+          <Icons.Warning size={18} className="mt-0.5 shrink-0 text-amber-400" />
+          <p>
+            A sua webcam só deixa disponível {fps} FPS na qualidade {cameraLabel(top)}
+            {top > heights[0] ? ' ou menor' : ''}.
+          </p>
+        </div>
+      ))}
+      <p className="text-xs text-muted">
+        Até {mbps} Mbps de upload para cada pessoa na chamada.
+        {highFps
+          ? ` Transmitir com ${highFps} FPS deixa o movimento mais suave, mas gasta cerca de 50% a mais de internet do que 30 FPS (para cada pessoa que vê a sua câmera) e exige mais do processador e da própria câmera.`
+          : ' Quanto maior a qualidade, mais internet e processamento a câmera usa.'}
+        {' '}Se a imagem travar, ficar borrada ou o computador esquentar, baixe o FPS ou a qualidade.
+        {modes === null && ' Não deu para testar tudo o que a sua câmera suporta, então mostramos as opções mais comuns.'}
+      </p>
+    </div>
   );
 }
 
 /** Seta da câmera: lista as câmeras. Ligada, troca na hora; desligada, abre a prévia com a escolhida. */
 function CameraMenu({ onClose, onOpenModal }: { onClose: () => void; onOpenModal: () => void }) {
   const camera = useVoice((v) => v.camera);
+  const quality = useVoice((v) => v.cameraQuality);
   useVoice((v) => v.mediaRev);
   const [list, setList] = useState<MediaDeviceInfo[] | null>(null);
   useEffect(() => {
@@ -1607,7 +1960,7 @@ function CameraMenu({ onClose, onOpenModal }: { onClose: () => void; onOpenModal
   try {
     saved = localStorage.getItem(CAMERA_KEY) ?? '';
   } catch {}
-  const current = camera?.getVideoTracks()[0]?.getSettings().deviceId ?? saved;
+  const current = (camera ? cameraSourceTrack() : null)?.getSettings().deviceId ?? saved;
   const pick = (id: string) => {
     try {
       localStorage.setItem(CAMERA_KEY, id);
@@ -1633,6 +1986,18 @@ function CameraMenu({ onClose, onOpenModal }: { onClose: () => void; onOpenModal
             {current === d.deviceId && <Icons.Check size={14} />}
           </button>
         ))
+      )}
+      {list !== null && list.length > 0 && (
+        <>
+          <div className="my-1 h-px bg-edge" />
+          <button onClick={onOpenModal} className={item(false)}>
+            <Icons.Sliders size={14} className="shrink-0" />
+            <span className="flex-1 truncate">Qualidade e FPS</span>
+            <span className="text-xs text-muted">
+              {cameraLabel(quality.height)} · {quality.fps}
+            </span>
+          </button>
+        </>
       )}
     </div>
   );
@@ -2229,7 +2594,7 @@ function LiveBadge({ userId, channelId }: { userId: string; channelId: string })
         title="Transmitindo a tela"
         className="flex h-[18px] items-center justify-center rounded bg-danger px-1.5 text-[11px] font-semibold text-white"
       >
-        Ao vivo
+        Ao Vivo
       </span>
       {at &&
         createPortal(

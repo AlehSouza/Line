@@ -9,8 +9,8 @@
   --fg: #ededf0;
   --soft: #b5b5bf;
   --muted: #84848f;
-  --accent: #7c6af2;
-  --accent-strong: #6a57e6;
+  --accent: #5e3ed2;
+  --accent-strong: #4f30bd;
   --sun: #f5c451;
   --danger: #f2555a;
   --online: #3fbf7f;
@@ -71,6 +71,10 @@ textarea {
   background: var(--accent);
   color: #fff;
   font-weight: 800;
+}
+.logo svg {
+  width: 30px;
+  height: 30px;
 }
 .tag {
   font-size: 11px;

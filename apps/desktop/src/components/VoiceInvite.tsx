@@ -2,7 +2,8 @@
 
 import { mobile } from "@/lib/mobile";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { liteOn, useLiteOpts } from "@/lib/lite";
 import { api } from "@/lib/api";
 import { DEFAULT_NOW_PLAYING, formatNowPlaying, useMusic } from "@/lib/music";
 import { inviteLink } from "@/lib/invite";
@@ -400,16 +401,110 @@ export function VoiceStatusLine({ channelId }: { channelId: string }) {
   const status = own || playing;
   if (!status && !inChannel) return null;
   const open = () => actions.openModal({ kind: "voice-status", channelId });
+  return <VoiceStatusButton status={status} inChannel={inChannel} onOpen={open} />;
+}
+
+/** Velocidade do letreiro (px por segundo) e de quanto em quanto tempo ele dá outra volta. */
+const ROLL_SPEED = 32;
+const ROLL_EVERY = 30_000;
+
+/**
+ * O texto do status. Quando não cabe, aparece com reticências e, como num rádio de carro,
+ * dá uma volta devagar mostrando a frase inteira sempre que o status muda (ex.: troca de música)
+ * e de tempos em tempos, parando de novo no começo. "Pausar animações" desliga o letreiro.
+ * Tooltip: texto cortado mostra a frase inteira; texto que cabe mostra "Editar status".
+ */
+function VoiceStatusButton({
+  status,
+  inChannel,
+  onOpen,
+}: {
+  status: string;
+  inChannel: boolean;
+  onOpen: () => void;
+}) {
+  const noAnim = useLiteOpts().anim;
+  const textRef = useRef<HTMLSpanElement>(null);
+  const copyRef = useRef<HTMLSpanElement>(null);
+  const trackRef = useRef<HTMLSpanElement>(null);
+  const [cut, setCut] = useState(false);
+  const [roll, setRoll] = useState(0); // > 0: letreiro rodando (o número reinicia a volta)
+
+  // Mede se o texto parado está cortado (muda com o texto e com a largura da lista).
+  useLayoutEffect(() => {
+    const el = textRef.current;
+    if (!el) return;
+    const measure = () => setCut(el.scrollWidth > el.clientWidth + 1);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [status, roll]);
+
+  // Status novo: uma volta logo em seguida; depois, outra a cada ROLL_EVERY.
+  useEffect(() => {
+    setRoll(0);
+    if (!status) return;
+    const start = () => {
+      const el = textRef.current;
+      if (liteOn("anim") || !el || el.scrollWidth <= el.clientWidth + 1) return;
+      setRoll((n) => n + 1);
+    };
+    const first = window.setTimeout(start, 900);
+    const every = window.setInterval(start, ROLL_EVERY);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(every);
+    };
+  }, [status]);
+
+  useEffect(() => {
+    if (noAnim) setRoll(0);
+  }, [noAnim]);
+
+  // A volta: duas cópias lado a lado; anda a largura de uma e termina igual ao começo.
+  useLayoutEffect(() => {
+    const track = trackRef.current;
+    const copy = copyRef.current;
+    if (!roll || !track || !copy) return;
+    const dist = copy.offsetWidth;
+    const anim = track.animate(
+      [{ transform: "translateX(0)" }, { transform: `translateX(-${dist}px)` }],
+      { duration: (dist / ROLL_SPEED) * 1000, easing: "linear" },
+    );
+    anim.onfinish = () => setRoll(0);
+    return () => anim.cancel();
+  }, [roll]);
+
+  const tip = !status
+    ? inChannel
+      ? "Definir um status do canal"
+      : undefined
+    : cut
+      ? status
+      : inChannel
+        ? "Editar status"
+        : undefined;
+
   return (
     <button
       disabled={!inChannel}
-      onClick={open}
-      title={inChannel ? (status ? "Editar o status do canal" : "Definir um status do canal") : undefined}
+      onClick={onOpen}
+      data-tip={tip}
       className="group/st flex w-full items-center gap-1.5 rounded px-1.5 py-0.5 text-left text-xs text-muted enabled:hover:text-soft"
     >
-      <span className={cx("truncate", status && "text-soft")}>
-        {status || "Definir um status do canal"}
-      </span>
+      {status && roll > 0 ? (
+        <span className="min-w-0 flex-1 overflow-hidden text-soft">
+          <span ref={trackRef} className="flex w-max whitespace-nowrap will-change-transform">
+            <span ref={copyRef} className="pr-10">{status}</span>
+            <span className="pr-10" aria-hidden>{status}</span>
+          </span>
+        </span>
+      ) : (
+        <span ref={textRef} className={cx("truncate", status && "min-w-0 flex-1 text-soft")}>
+          {status || "Definir um status do canal"}
+        </span>
+      )}
       {/* Com status definido, o lápis some: editar continua no clique no texto. */}
       {inChannel && !status && (
         <Icons.Edit

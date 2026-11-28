@@ -11,7 +11,7 @@ import { actions, permsOf, useLine } from '@/lib/store';
 import { useVoice } from '@/lib/voice';
 import { ensureUsers } from '@/lib/session';
 import { openContextMenu, useContextMenuOpen, type MenuEntry } from './ContextMenu';
-import { Avatar, cx, DefaultServerIcon, Icons, Logo } from './ui';
+import { Avatar, CountBadge, cx, DefaultServerIcon, StillImg, Icons, Logo } from './ui';
 import { useIncomingCount } from './FriendsView';
 import { confirmDialog } from './Dialogs';
 import { infoOf, isServerMuted, markServerRead, serverBadge, unreadDms } from '@/lib/notify';
@@ -88,6 +88,7 @@ export function ServerRail() {
         label="Início"
         active={view.kind === 'home'}
         badge={pendingFriends}
+        bare
         onClick={() => actions.goHome(view.kind === 'home' ? view.dmId : null)}
       >
         {/* Acinzentado em repouso; ganha a cor ao passar o mouse (ou na tela inicial). */}
@@ -97,7 +98,7 @@ export function ServerRail() {
             view.kind === 'home' ? 'grayscale-0' : 'opacity-80 grayscale group-hover:opacity-100 group-hover:grayscale-0',
           )}
         >
-          <Logo size={30} />
+          <Logo size={48} />
         </span>
       </RailItem>
 
@@ -154,8 +155,7 @@ export function ServerRail() {
           tooltip={<ServerTooltip name={server.name} voice={inVoice[server.id]} />}
         >
           {server.iconUrl ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img src={fileUrl(server.iconUrl)} alt="" className="h-full w-full rounded-[inherit] object-cover" />
+            <StillImg src={fileUrl(server.iconUrl)} alt="" className="h-full w-full rounded-[inherit] object-cover" />
           ) : (
             <span className="h-full w-full overflow-hidden rounded-[inherit]">
               <DefaultServerIcon />
@@ -185,6 +185,7 @@ function RailItem({
   muted,
   round,
   color,
+  bare,
   action,
   onClick,
   onContextMenu,
@@ -204,6 +205,8 @@ function RailItem({
   /** Redondo (DM), diferente do quadrado arredondado dos servidores. */
   round?: boolean;
   color?: string;
+  /** Sem caixa de fundo: o conteúdo já é o próprio ícone (o logo do Início). */
+  bare?: boolean;
   action?: boolean;
   onClick: () => void;
   onContextMenu?: (e: React.MouseEvent) => void;
@@ -253,15 +256,13 @@ function RailItem({
           muted && !active && 'opacity-60 hover:opacity-100',
           action && !active && 'bg-side text-accent hover:bg-accent hover:text-on-accent',
           action && active && 'bg-accent text-on-accent',
-          !action && !color && (active ? 'bg-raise' : 'bg-side hover:bg-raise'),
+          !action && !color && !bare && (active ? 'bg-raise' : 'bg-side hover:bg-raise'),
         )}
         style={color ? { background: color } : undefined}
       >
         {children}
         {!!badge && (
-          <span className="absolute -right-1 -bottom-1 min-w-5 rounded-full bg-danger px-1 text-center text-[11px] leading-5 font-bold text-white ring-4 ring-rail">
-            {badge > 99 ? '99+' : badge}
-          </span>
+          <CountBadge count={badge} className="absolute -right-1 -bottom-1 ring-4 ring-rail" />
         )}
         {voice && !badge && (
           <span

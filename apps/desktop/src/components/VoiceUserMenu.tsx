@@ -447,6 +447,14 @@ export function VoiceUserMenu({
         </>
       )}
 
+      {/* Dentro da chamada, o quadro da pessoa também mostra o que aparece na tela da chamada. */}
+      {inSameCall && (
+        <>
+          <Sep />
+          {viewOptions}
+        </>
+      )}
+
       {!isBot && (isMe || canModerate) && otherVoice.length > 0 && (
         <div
           className="relative"

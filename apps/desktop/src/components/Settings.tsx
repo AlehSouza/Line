@@ -12,6 +12,7 @@ import { ActivityPrivacySection, GamesSection } from './Activity';
 import { NotificationsSection, SwitchRow } from './Notifications';
 import { showError, toast } from './Dialogs';
 import { forgetVoiceForUpdate, keepVoiceForUpdate } from '@/lib/voice';
+import { setLiteAll, setLitePart, useLiteOpts, type LitePart } from '@/lib/lite';
 import {
   CUSTOM_FIELDS,
   DEFAULT_CUSTOM,
@@ -34,7 +35,7 @@ const NAV: { id: Section; label: string; icon: ReactNode; keywords: string }[] =
   { id: 'appearance', label: 'Aparência', icon: <Icons.Palette size={18} />, keywords: 'aparência tema cores claro escuro carmesim pink rosa daltônico' },
   { id: 'voice', label: 'Voz e vídeo', icon: <Icons.Mic size={18} />, keywords: 'voz vídeo microfone áudio saída ruído' },
   { id: 'notifications', label: 'Notificações', icon: <Icons.Bell size={18} />, keywords: 'notificações som sons silenciar menções badge área de trabalho não perturbe ocupado' },
-  { id: 'app', label: 'Aplicativo', icon: <Icons.Monitor size={18} />, keywords: 'aplicativo iniciar inicialização computador ligar sistema abrir junto minimizado bandeja windows aceleração hardware gpu desempenho placa de vídeo' },
+  { id: 'app', label: 'Aplicativo', icon: <Icons.Monitor size={18} />, keywords: 'aplicativo iniciar inicialização computador ligar sistema abrir junto minimizado bandeja windows aceleração hardware gpu desempenho placa de vídeo otimização do cliente leve lag travando animações' },
   { id: 'blocked', label: 'Bloqueados', icon: <Icons.Ban size={18} />, keywords: 'bloqueados bloquear desbloquear usuários privacidade' },
   { id: 'games', label: 'Jogos registrados', icon: <Icons.Gamepad size={18} />, keywords: 'jogos apps registrados jogo atual adicionados atividade' },
   { id: 'activity', label: 'Privacidade nas atividades', icon: <Icons.Users size={18} />, keywords: 'jogos apps atividade privacidade compartilhar servidores' },
@@ -54,8 +55,8 @@ export function SettingsModal({ onClose, initial }: { onClose: () => void; initi
 
   if (!me) return null;
   const q = query.trim().toLowerCase();
-  // "Aplicativo" só existe no app desktop (no navegador não há o que configurar ali).
-  const all = typeof window !== 'undefined' && window.line?.startup ? NAV : NAV.filter((n) => n.id !== 'app');
+  // No navegador a aba Aplicativo mostra só o Desempenho (Otimização do Cliente).
+  const all = NAV;
   const nav = q ? all.filter((n) => `${n.label} ${n.keywords}`.toLowerCase().includes(q)) : all;
   const title = NAV.find((n) => n.id === section)!.label;
 
@@ -223,6 +224,8 @@ function AppSection() {
     }
   };
 
+  const hasStartup = typeof window !== 'undefined' && !!window.line?.startup;
+  if (!hasStartup) return <Performance />;
   if (s === undefined) return <p className="text-sm text-muted">Carregando…</p>;
   if (s === null)
     return (
@@ -233,7 +236,7 @@ function AppSection() {
             Nesta versão do Line, quem cuida disso é o Windows: abra Configurações do Windows → Aplicativos → Inicialização e ligue o Line.
           </p>
         </div>
-        <HardwareAccel />
+        <Performance />
       </div>
     );
 
@@ -260,7 +263,59 @@ function AppSection() {
         <Toggle on={s.minimized} disabled={busy || !s.enabled} label="Começar minimizado" onChange={(v) => void save({ ...s, minimized: v })} />
       </div>
       </div>
+      <Performance />
+    </div>
+  );
+}
+
+/** Seção Desempenho: Otimização do Cliente (todo lugar) e Aceleração de hardware (só no app). */
+function Performance() {
+  return (
+    <div className="space-y-4">
+      <h2 className="text-xl font-bold">Desempenho</h2>
+      <ClientOptimization />
       <HardwareAccel />
+    </div>
+  );
+}
+
+/** Partes da Otimização do Cliente, cada uma com seu interruptor. */
+const LITE_ROWS: { k: LitePart; title: string; text: string }[] = [
+  { k: 'anim', title: 'Pausar animações', text: 'Para tudo que se mexe sozinho: onda e brilho dos nomes, carregamentos e entradas de menus. O círculo de carregando continua girando.' },
+  { k: 'trans', title: 'Sem transições', text: 'Menus, botões e bordas de quem fala mudam na hora, sem esmaecer.' },
+  { k: 'blur', title: 'Sem efeito de vidro', text: 'Fundos desfocados ficam sólidos, o que alivia bastante a placa de vídeo.' },
+  { k: 'gifs', title: 'GIFs parados até passar o mouse', text: 'Fotos de perfil, ícones de servidor e imagens animadas do chat ficam paradas e só animam com o mouse em cima.' },
+  { k: 'sound', title: 'Efeitos sonoros sem emoji subindo', text: 'O emoji que sobe na foto de quem tocou um som some. A borda roxa continua mostrando quem foi.' },
+  { k: 'thumbs', title: 'Prévias da transmissão mais espaçadas', text: 'A prévia da sua tela para quem ainda não está assistindo sai a cada 30 segundos, em vez de 10.' },
+];
+
+/** Otimização do Cliente: modo leve salvo no aparelho (lib/lite.ts). Vale na hora, sem reabrir. */
+function ClientOptimization() {
+  const opts = useLiteOpts();
+  const any = LITE_ROWS.some((r) => opts[r.k]);
+  return (
+    <div className="space-y-4">
+      <div className="flex items-start gap-6">
+        <div className="flex-1">
+          <p className="font-medium">Otimização do Cliente</p>
+          <p className="text-sm text-muted">
+            Deixa o Line o mais leve possível, ideal para computadores mais simples ou para jogar com o Line aberto. Ligar aqui ativa tudo
+            abaixo, e você pode escolher item por item.
+          </p>
+        </div>
+        <Toggle on={any} label="Otimização do Cliente" onChange={(v) => setLiteAll(v)} />
+      </div>
+      <div className="space-y-4 border-l-2 border-edge pl-4">
+        {LITE_ROWS.map((r) => (
+          <div key={r.k} className="flex items-start gap-6">
+            <div className="flex-1">
+              <p className="text-sm font-medium">{r.title}</p>
+              <p className="text-sm text-muted">{r.text}</p>
+            </div>
+            <Toggle on={opts[r.k]} label={r.title} onChange={(v) => setLitePart(r.k, v)} />
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -302,7 +357,6 @@ function HardwareAccel() {
 
   return (
     <div className="space-y-4">
-      <h2 className="text-xl font-bold">Desempenho</h2>
       <div className="flex items-start gap-6">
         <div className="flex-1">
           <p className="font-medium">Aceleração de hardware</p>

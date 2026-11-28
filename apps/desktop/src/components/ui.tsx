@@ -5,9 +5,10 @@ import * as L from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { fileUrl } from '@/lib/api';
 import { placeAround, useFloating } from '@/lib/floating';
+import { useStillSrc } from '@/lib/lite';
 import { createPortal } from 'react-dom';
 import { ColorPicker } from './ColorPicker';
-import { useEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ImgHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react';
 
 export function cx(...parts: (string | number | false | null | undefined)[]) {
   return parts.filter((p) => typeof p === 'string' && p).join(' ');
@@ -18,30 +19,43 @@ export function initials(name: string) {
   return parts.map((p) => p[0]?.toUpperCase() ?? '').join('') || '?';
 }
 
-/** Logo do Line: uma linha que vira balão de conversa. */
+/** Desenho do gatinho do Line (viewBox 0 0 66.64 72.38), em partes separadas para não abrir buracos. */
+const CAT_PATHS = [
+  'M18.61,35.87c1.78,4.8-8.96,8.49-10.5,3.6C6.33,34.66,17.07,30.98,18.61,35.87Z',
+  'M54.79,37.43c1.78,4.8-8.96,8.48-10.5,3.6C42.51,36.22,53.25,32.54,54.79,37.43Z',
+  'M17.16.26s.52-.45.84-.15c.43.4.71,1.55.71,1.55.69,2.2,1.51,5.8,1.11,10.19-.52,5.66-3.13,10.37-4.58,12.86-.68,1.17-12.82,11.61-13.36,11.22-.82-.57-.21-9.68,2.12-14.89C7.51,13.2,13.51,3.22,17.16.26Z',
+  'M66.26,46.35c-.54-1.39-.99-2.4-1.29-3.05-1.69,10.89-13.92,13.6-23.81,10.98-8.66-4.13,2.97-17.48,3.32-17.94,3.88-4.08,8.74-4.55,9.79-4.61-6.22-4.64-9.25-12.09-10.14-17.45l-4.23,8.59h-13.17l-4.24-8.59c-.88,4.95-3.55,12.35-9.4,16.76,6.95,1.03,15.34,8.12,15.07,19.71,0,0,.11,1.12-2.89,2.74-9.43,2.58-21.47.06-23.66-10.1-8.5,15.21,18.82,28.97,31.7,28.99C45.31,72.45,69.98,60.24,66.26,46.35ZM37.68,55.55c-.61,2.02-3.44,3.56-4.45,3.51-.93-.04-3.81-1.38-4.37-3.54-.16-1.47,2.18-1.66,4.19-1.66S37.92,54.05,37.68,55.55Z',
+  'M49.58.26s-.52-.45-.84-.15c-.43.4-.72,1.55-.72,1.55-.68,2.2-1.5,5.8-1.1,10.19.51,5.66,3.13,10.37,4.57,12.86.68,1.17,12.83,11.61,13.37,11.22.81-.57.21-9.68-2.12-14.89C59.23,13.2,53.22,3.22,49.58.26Z',
+];
+
+/** O gatinho do Line sozinho, na cor pedida: canto (x, y) e altura `size` dentro do viewBox de quem usa. */
+export function CatMark({ x, y, size, fill }: { x: number; y: number; size: number; fill: string }) {
+  const s = size / 72.38;
+  return (
+    <g transform={`translate(${x + (size - 66.64 * s) / 2} ${y}) scale(${s})`} fill={fill}>
+      {CAT_PATHS.map((d) => (
+        <path key={d.slice(0, 12)} d={d} />
+      ))}
+    </g>
+  );
+}
+
+/** Logo do Line: o gatinho branco no quadrado da cor de destaque. */
 export function Logo({ size = 28 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden>
       <rect x="1" y="1" width="30" height="30" rx="10" fill="var(--color-accent)" />
-      <path
-        d="M8 19c3-6 6-6 8-3s5 3 8-3"
-        stroke="var(--color-on-accent)"
-        strokeWidth="3"
-        strokeLinecap="round"
-        fill="none"
-      />
-      <circle cx="24" cy="10" r="2.4" fill="var(--color-on-accent)" opacity="0.7" />
+      <CatMark x={6} y={6.6} size={19.6} fill="var(--color-on-accent)" />
     </svg>
   );
 }
 
-/** Ícone padrão de servidor sem imagem: o logo do Line acinzentado, ocupando todo o espaço. */
+/** Ícone padrão de servidor sem imagem: o gatinho do Line acinzentado, ocupando todo o espaço. */
 export function DefaultServerIcon({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 32 32" aria-hidden className={cx('h-full w-full', className)}>
       <rect width="32" height="32" fill="#4a4a54" />
-      <path d="M8 19c3-6 6-6 8-3s5 3 8-3" stroke="#d6d6de" strokeWidth="3" strokeLinecap="round" fill="none" />
-      <circle cx="24" cy="10" r="2.4" fill="#d6d6de" opacity="0.7" />
+      <CatMark x={7} y={7.2} size={18} fill="#d6d6de" />
     </svg>
   );
 }
@@ -140,6 +154,27 @@ export function useAvatarTint(src: string | null | undefined, color: string) {
   return `color-mix(in srgb, ${picked ?? color} 32%, #26262b)`;
 }
 
+/** <img> que, com a Otimização do Cliente ligada, deixa GIF/WebP parado até o mouse passar por cima. */
+export function StillImg({ src, ...props }: Omit<ImgHTMLAttributes<HTMLImageElement>, 'src'> & { src: string }) {
+  const [hover, setHover] = useState(false);
+  const shown = useStillSrc(src, hover);
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      {...props}
+      src={shown}
+      onMouseEnter={(e) => {
+        setHover(true);
+        props.onMouseEnter?.(e);
+      }}
+      onMouseLeave={(e) => {
+        setHover(false);
+        props.onMouseLeave?.(e);
+      }}
+    />
+  );
+}
+
 export function Avatar({
   name,
   color,
@@ -166,8 +201,16 @@ export function Avatar({
   dotRingColor?: string;
   className?: string;
 }) {
+  // Otimização do Cliente: foto animada fica parada e só anima com o mouse em cima.
+  const [hover, setHover] = useState(false);
+  const shown = useStillSrc(src ? fileUrl(src) : null, hover);
   return (
-    <span className={cx('relative inline-block shrink-0', className)} style={{ width: size, height: size }}>
+    <span
+      className={cx('relative inline-block shrink-0', className)}
+      style={{ width: size, height: size }}
+      onMouseEnter={src ? () => setHover(true) : undefined}
+      onMouseLeave={src ? () => setHover(false) : undefined}
+    >
       <span
         className="flex h-full w-full items-center justify-center rounded-full font-semibold text-rail select-none"
         // Com foto, sem fundo: a cor vazava como um anel fino na borda.
@@ -176,7 +219,7 @@ export function Avatar({
       >
         {src ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={fileUrl(src)} alt="" className="h-full w-full rounded-full object-cover" draggable={false} />
+          <img src={shown} alt="" className="h-full w-full rounded-full object-cover" draggable={false} />
         ) : group ? (
           <L.UsersRound size={Math.round(size * 0.55)} className="text-soft" strokeWidth={2} />
         ) : (
@@ -232,6 +275,24 @@ export function Field({ label, hint, group, children }: { label: string; hint?: 
   );
 }
 
+/**
+ * Bolinha de contagem (pedidos, menções, notificações). Sempre um círculo perfeito:
+ * largura = altura, sem padding lateral. Com mais dígitos o círculo cresce, nunca vira pílula.
+ */
+export function CountBadge({ count, size = 20, className }: { count: number; size?: number; className?: string }) {
+  if (!count) return null;
+  const label = count > 99 ? '99+' : String(count);
+  const d = size + (label.length - 1) * 6;
+  return (
+    <span
+      className={cx('inline-flex shrink-0 items-center justify-center rounded-full bg-danger p-0 leading-none font-bold text-white tabular-nums', className)}
+      style={{ width: d, height: d, minWidth: d, maxWidth: d, aspectRatio: '1 / 1', fontSize: label.length > 2 ? 10 : 11 }}
+    >
+      {label}
+    </span>
+  );
+}
+
 export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElement> & { ref?: React.Ref<HTMLInputElement> }) {
   return (
     <input
@@ -253,6 +314,7 @@ export function Modal({
   width = 440,
   fixedBody,
   tall,
+  headerAction,
 }: {
   title: string;
   subtitle?: string;
@@ -264,6 +326,8 @@ export function Modal({
   fixedBody?: boolean;
   /** Corpo mais alto (formulários longos, ex.: Editar canal). */
   tall?: boolean;
+  /** Botão na mesma linha do título, à direita (ex.: "Efeitos" da câmera). */
+  headerAction?: ReactNode;
 }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
@@ -276,13 +340,16 @@ export function Modal({
       <div
         role="dialog"
         aria-label={title}
-        className="max-h-full w-full overflow-hidden rounded-2xl border border-edge bg-side shadow-2xl"
+        className="max-h-full w-full overflow-hidden rounded-2xl border border-edge bg-side shadow-2xl transition-[max-width] duration-300 ease-out"
         style={{ maxWidth: width }}
         onMouseDown={(e) => e.stopPropagation()}
       >
-        <div className="px-6 pt-6 pb-2">
-          <h2 className="text-xl font-bold">{title}</h2>
-          {subtitle && <p className="mt-1 text-sm text-muted">{subtitle}</p>}
+        <div className="flex items-start gap-4 px-6 pt-6 pb-2">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-xl font-bold">{title}</h2>
+            {subtitle && <p className="mt-1 text-sm text-muted">{subtitle}</p>}
+          </div>
+          {headerAction && <div className="flex shrink-0 flex-col-reverse self-stretch">{headerAction}</div>}
         </div>
         <div className={fixedBody ? 'flex max-h-[70vh] min-h-0 flex-col px-6 py-4' : cx(tall ? 'max-h-[80vh]' : 'max-h-[60vh]', 'overflow-y-auto px-6 py-4')}>{children}</div>
         {footer && <div className="flex justify-end gap-2 bg-rail/60 px-6 py-4">{footer}</div>}
@@ -634,7 +701,7 @@ export function Slider({
   );
 }
 
-export const SWATCHES = ['#7c6af2', '#f5c451', '#2b6cff', '#ff5a5f', '#8e4ec6', '#12a594', '#f76b15', '#d6409f', '#b5b5bf', '#ffffff'];
+export const SWATCHES = ['#5e3ed2', '#f5c451', '#2b6cff', '#ff5a5f', '#8e4ec6', '#12a594', '#f76b15', '#d6409f', '#b5b5bf', '#ffffff'];
 
 /** Cores prontas + "nenhuma" (volta ao padrão) + uma cor livre. */
 export function SwatchRow({ value, onChange, noneLabel }: { value: string | null; onChange: (c: string | null) => void; noneLabel: string }) {

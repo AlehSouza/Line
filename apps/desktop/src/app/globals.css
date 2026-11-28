@@ -22,6 +22,14 @@
   font-style: normal;
   font-display: swap;
 }
+/* Bandeiras de países: o Windows não tem desenho para elas e mostra só as letras ("BR").
+   Esta fonte só cobre as bandeiras (unicode-range), o resto dos emojis segue o do sistema. */
+@font-face {
+  font-family: 'Twemoji Country Flags';
+  src: url('./fonts/TwemojiCountryFlags.woff2') format('woff2');
+  unicode-range: U+1F1E6-1F1FF, U+1F3F4, U+E0062-E0063, U+E0065, U+E0067, U+E006C, U+E006E, U+E0073-E0074, U+E0077, U+E007F;
+  font-display: swap;
+}
 
 
 /*
@@ -38,8 +46,8 @@
   --color-fg: #ededf0;
   --color-soft: #b5b5bf;
   --color-muted: #84848f;
-  --color-accent: #7c6af2;
-  --color-accent-strong: #6a57e6;
+  --color-accent: #5e3ed2;
+  --color-accent-strong: #4f30bd;
   --color-on-accent: #ffffff;
   --color-sun: #f5c451;
   --color-danger: #f2555a;
@@ -48,7 +56,7 @@
   --color-dnd: #f2555a;
   --color-offline: #6e6e78;
 
-  --font-sans: 'Geist', 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
+  --font-sans: 'Twemoji Country Flags', 'Geist', 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
   --font-mono: 'Geist Mono', 'Cascadia Code', Consolas, 'SFMono-Regular', Menlo, monospace;
 }
 
@@ -75,8 +83,8 @@
   --color-fg: #17171b;
   --color-soft: #3f3f48;
   --color-muted: #6a6a75;
-  --color-accent: #5b4ae0;
-  --color-accent-strong: #4a39cf;
+  --color-accent: #5e3ed2;
+  --color-accent-strong: #4f30bd;
   --color-sun: #a86f00;
   --color-danger: #d1343a;
   --color-online: #1f9d55;
@@ -474,16 +482,52 @@ body {
 .line-name-neon-pulse {
   animation: line-name-neon-pulse 2.5s ease-in-out infinite;
 }
-@media (prefers-reduced-motion: reduce) {
-  .line-name-neon-pulse,
-  .line-name-wave-v,
-  .line-name-prism {
-    animation: none;
-  }
-}
+/* Sem pausa em "reduzir movimento": a onda e o piscar são escolha da própria pessoa no estilo do nome. */
 
 /* Sem o contorno de foco do navegador em nenhum lugar (pedido de design). */
 *:focus,
 *:focus-visible {
   outline: none !important;
 }
+
+/* Otimização do Cliente (lib/lite.ts): cada parte liga uma classe no <html>.
+   Animações: vão direto para o quadro final (entradas aparecem prontas, os loops param,
+   inclusive a onda e o neon dos nomes). O que mostra progresso continua se mexendo. */
+html.line-lite-anim *,
+html.line-lite-anim *::before,
+html.line-lite-anim *::after {
+  animation-duration: 0s !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+}
+html.line-lite-anim .animate-spin {
+  animation-duration: 1s !important;
+  animation-iteration-count: infinite !important;
+}
+html.line-lite-anim [style*='line-progress'] {
+  animation-duration: 1.2s !important;
+  animation-iteration-count: infinite !important;
+}
+html.line-lite-anim [style*='line-song-ring'] { animation-duration: 25s !important; }
+/* Sonar do vídeo carregando: um círculo parado no lugar das ondas. */
+html.line-lite-anim .line-sonar-wave { opacity: 0.35 !important; transform: scale(0.6) !important; }
+html.line-lite-anim .line-sonar-wave + .line-sonar-wave { display: none !important; }
+/* Brilho em gradiente dos skeletons: fica só a cor de fundo. */
+html.line-lite-anim .skeleton { background-image: none !important; }
+/* Transições: tudo muda na hora (menus, hover, bordas de fala). */
+html.line-lite-trans *,
+html.line-lite-trans *::before,
+html.line-lite-trans *::after {
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
+  scroll-behavior: auto !important;
+}
+/* Vidro desfocado: os fundos ficam sólidos. */
+html.line-lite-blur *,
+html.line-lite-blur *::before,
+html.line-lite-blur *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+/* Emoji subindo do efeito sonoro: some (a borda roxa já mostra quem tocou). */
+html.line-lite-sound .line-sound-rise { display: none !important; }

@@ -12,6 +12,8 @@ import { toast } from '@/components/Dialogs';
 import { playSfx, sfxLoop, startSfxLoop, stopSfxLoop } from './sfx';
 import { needsNsfwGate } from './nsfwGate';
 import { clearHistory, diagnosticsText, forgetSamples, pushHistory, readRecv, readSend, useScreenStats, type RecvStat, type SendStat } from './screenStats';
+import { liteOn } from './lite';
+import { CameraFx, type CameraEffect } from './cameraFx';
 
 /** Pode isso no canal de voz (de servidor) atual ou no indicado? DM pode tudo. */
 function voiceCan(flag: number, channelId = getV().channelId): boolean {
@@ -68,6 +70,114 @@ export const RESOLUTIONS: Record<Resolution, { label: string; width: number; hei
   '2160': { label: '4K', width: 3840, height: 2160, kbps: { 30: 25000, 60: 35000 } },
 };
 
+// ---------- qualidade da câmera ----------
+
+/** Altura (360, 720, 1080…) e quadros por segundo que a câmera manda. */
+export interface CameraQuality {
+  height: number;
+  fps: number;
+}
+export const CAMERA_HEIGHTS = [360, 480, 720, 1080, 1440, 2160];
+export const CAMERA_FPS = [15, 24, 30, 60];
+export const cameraLabel = (h: number) => (h >= 2160 ? '4K' : `${h}p`);
+/** Teto de envio da câmera para cada pessoa (kbps). Acima de 30 fps pede cerca de 1,5x. */
+export function cameraKbps({ height, fps }: CameraQuality) {
+  const base = height >= 2160 ? 15000 : height >= 1440 ? 8000 : height >= 1080 ? 4500 : height >= 720 ? 2500 : height >= 480 ? 1200 : 700;
+  return Math.round(base * (fps > 30 ? 1.5 : fps <= 15 ? 0.6 : fps < 30 ? 0.85 : 1));
+}
+
+/** Constraints da câmera com a qualidade escolhida (ideal: a câmera chega o mais perto que puder). */
+export function cameraVideo(deviceId?: string | null, q: CameraQuality = getV().cameraQuality): MediaTrackConstraints {
+  return {
+    deviceId: deviceId ? { exact: deviceId } : undefined,
+    width: { ideal: Math.round((q.height * 16) / 9) },
+    height: { ideal: q.height },
+    frameRate: { ideal: q.fps },
+  };
+}
+
+/** O que a câmera entrega de verdade: altura nativa → maior fps nela. */
+export type CameraModes = Record<number, number>;
+const CAMERA_MODES_KEY = 'line.cameraModes';
+const FALLBACK_MODES: CameraModes = { 1080: 30 };
+
+function loadModesCache(): Record<string, CameraModes> {
+  try {
+    return JSON.parse(localStorage.getItem(CAMERA_MODES_KEY) ?? '{}') as Record<string, CameraModes>;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Testa a câmera: pede cada resolução com o máximo de fps e vê o que ela entrega de verdade
+ * (sem esticar a imagem). Guarda por câmera para não testar de novo. Sem como testar, null.
+ */
+export async function probeCameraModes(track: MediaStreamTrack): Promise<CameraModes | null> {
+  const id = track.getSettings().deviceId ?? '';
+  const cached = id ? loadModesCache()[id] : undefined;
+  if (cached && Object.keys(cached).length) return cached;
+  const caps = (track.getCapabilities?.() ?? {}) as MediaTrackCapabilities & { resizeMode?: string[] };
+  const maxH = caps.height?.max;
+  if (!maxH) return null;
+  const maxFps = Math.round(caps.frameRate?.max ?? 30);
+  const native = caps.resizeMode?.includes('none');
+  const before = track.getConstraints();
+  const modes: CameraModes = {};
+  const heights = [...new Set([...CAMERA_HEIGHTS.filter((h) => h <= maxH), maxH])].sort((a, b) => b - a);
+  for (const h of heights) {
+    try {
+      await track.applyConstraints({
+        width: { ideal: Math.round((h * 16) / 9) },
+        height: { ideal: h },
+        frameRate: { ideal: maxFps },
+        ...(native ? { resizeMode: 'none' } : {}),
+      } as MediaTrackConstraints);
+      const s = track.getSettings();
+      if (s.height && s.frameRate) modes[s.height] = Math.max(modes[s.height] ?? 0, Math.round(s.frameRate));
+    } catch {
+      // essa a câmera não aceita
+    }
+  }
+  try {
+    await track.applyConstraints(before);
+  } catch {}
+  if (!Object.keys(modes).length) return null;
+  if (id) {
+    try {
+      localStorage.setItem(CAMERA_MODES_KEY, JSON.stringify({ ...loadModesCache(), [id]: modes }));
+    } catch {}
+  }
+  return modes;
+}
+
+/** Maior fps que a câmera dá na altura `h` (diminuir a imagem de um modo maior também serve). */
+export function cameraFpsAt(modes: CameraModes | null, h: number) {
+  let best = 0;
+  for (const [mh, f] of Object.entries(modes ?? FALLBACK_MODES)) if (Number(mh) >= h - 8) best = Math.max(best, f);
+  return best;
+}
+
+/** Resoluções e fps que dá para escolher nessa câmera, da menor para a maior. */
+export function cameraOptions(modes: CameraModes | null) {
+  const m = modes ?? FALLBACK_MODES;
+  const maxH = Math.max(...Object.keys(m).map(Number));
+  const maxFps = Math.max(...Object.values(m));
+  const heights = CAMERA_HEIGHTS.filter((h) => h <= maxH + 8);
+  let fps = CAMERA_FPS.filter((f) => f <= maxFps + 1);
+  if (!fps.length) fps = [maxFps];
+  return { heights: heights.length ? heights : [CAMERA_HEIGHTS[0]], fps };
+}
+
+/** Ajusta a escolha ao que a câmera dá: mesma resolução se der, senão a mais alta possível. */
+export function fitCameraQuality(q: CameraQuality, modes: CameraModes | null): CameraQuality {
+  const { heights, fps } = cameraOptions(modes);
+  const height = heights.includes(q.height) ? q.height : heights.filter((h) => h <= q.height).pop() ?? heights[0];
+  const top = cameraFpsAt(modes, height);
+  const f = fps.includes(q.fps) && q.fps <= top + 1 ? q.fps : fps.filter((x) => x <= top + 1).pop() ?? fps[0];
+  return { height, fps: f };
+}
+
 // ---------- preferências (ficam salvas no PC) ----------
 
 export type InputProfile = 'voice' | 'studio' | 'custom';
@@ -80,6 +190,9 @@ interface VoicePrefs {
   inputId: string | null;
   outputId: string | null;
   screenQuality: ScreenQuality;
+  cameraQuality: CameraQuality;
+  /** Desfoque ou plano de fundo da câmera. */
+  cameraEffect: CameraEffect;
   /** Volume do microfone e geral da saída (1 = 100%, até 2). */
   inputVolume: number;
   outputVolume: number;
@@ -101,6 +214,8 @@ const defaultPrefs: VoicePrefs = {
   inputId: null,
   outputId: null,
   screenQuality: { resolution: '1080', fps: 60 },
+  cameraQuality: { height: 720, fps: 30 },
+  cameraEffect: 'none',
   inputVolume: 1,
   outputVolume: 1,
   inputProfile: 'voice',
@@ -128,6 +243,8 @@ function savePrefs() {
     inputId: v.inputId,
     outputId: v.outputId,
     screenQuality: v.screenQuality,
+    cameraQuality: v.cameraQuality,
+    cameraEffect: v.cameraEffect,
     inputVolume: v.inputVolume,
     outputVolume: v.outputVolume,
     inputProfile: v.inputProfile,
@@ -238,6 +355,8 @@ export interface VoiceStore {
   inputId: string | null;
   outputId: string | null;
   screenQuality: ScreenQuality;
+  cameraQuality: CameraQuality;
+  cameraEffect: CameraEffect;
   inputVolume: number;
   outputVolume: number;
   inputProfile: InputProfile;
@@ -738,7 +857,7 @@ export async function leaveVoice(notify = true, sound = true) {
   if (notify) socket?.emit('voice:leave');
   if (cameraOpening) cameraCancelled = true;
   cleanupPeers();
-  stopStream(getV().camera);
+  releaseCamera(getV().camera);
   stopStream(getV().screen);
   stopMic();
   stopSpeakingLoop();
@@ -1341,16 +1460,117 @@ export function setScreenQuality(q: ScreenQuality) {
   savePrefs();
 }
 
+/**
+ * Troca a qualidade da câmera. Com a câmera ligada, muda na hora (sem reabrir) e ajusta o envio
+ * para todo mundo; `preview` é a trilha da prévia, antes de ligar.
+ */
+export async function setCameraQuality(q: CameraQuality, preview?: MediaStreamTrack | null) {
+  setV({ cameraQuality: q });
+  savePrefs();
+  const live = cameraSourceTrack();
+  for (const track of new Set([preview, live])) {
+    if (!track || track.readyState === 'ended') continue;
+    try {
+      await track.applyConstraints(cameraVideo(null, q));
+    } catch {
+      // a câmera fica como estava
+    }
+  }
+  const sent = getV().camera?.getVideoTracks()[0];
+  if (sent) {
+    for (const { pc } of peers.values()) for (const sender of pc.getSenders()) if (sender.track === sent) void tuneCameraSender(sender);
+    setV((v) => ({ mediaRev: v.mediaRev + 1 }));
+  }
+}
+
+/** Teto de envio da câmera conforme a qualidade. Antes de negociar não há encodings: tenta de novo. */
+async function tuneCameraSender(sender: RTCRtpSender, tries = 4) {
+  const { cameraQuality } = getV();
+  try {
+    const params = sender.getParameters();
+    const enc = params.encodings?.[0];
+    if (!enc) {
+      if (tries > 0) setTimeout(() => void tuneCameraSender(sender, tries - 1), 1500);
+      return;
+    }
+    enc.maxBitrate = cameraKbps(cameraQuality) * 1000;
+    enc.maxFramerate = cameraQuality.fps;
+    await sender.setParameters(params);
+  } catch {
+    // fica com o padrão
+  }
+}
+
 // Câmera abrindo (getUserMedia pode demorar): um segundo clique cancela em vez de abrir outra.
 let cameraOpening = false;
 let cameraCancelled = false;
 
+// Câmera com efeito: `camRaw` é a trilha crua do dispositivo e `camFx` gera a trilha que vai para a
+// chamada (a que fica em getV().camera). Sem efeito, a chamada recebe a crua direto.
+let camRaw: MediaStreamTrack | null = null;
+let camFx: CameraFx | null = null;
+
+/** Trilha crua da câmera ligada (qualidade, nome do dispositivo), mesmo com efeito. */
+export function cameraSourceTrack(): MediaStreamTrack | null {
+  const raw = camRaw && camRaw.readyState !== 'ended' ? camRaw : null;
+  return raw ?? getV().camera?.getVideoTracks()[0] ?? null;
+}
+
+/** Recebe o stream cru da câmera e devolve o que vai para a chamada (com o efeito, se tiver). */
+function wrapCamera(raw: MediaStream): MediaStream {
+  camRaw = raw.getVideoTracks()[0] ?? null;
+  camFx?.stop();
+  camFx = null;
+  const effect = getV().cameraEffect;
+  if (!camRaw || effect === 'none') return raw;
+  camFx = new CameraFx(camRaw, effect);
+  return new MediaStream([camFx.output]);
+}
+
+/** Desliga tudo da câmera: a trilha da chamada, a crua e o efeito. */
+function releaseCamera(stream: MediaStream | null) {
+  stopStream(stream);
+  camRaw?.stop();
+  camRaw = null;
+  camFx?.stop();
+  camFx = null;
+}
+
+/** Troca a trilha de vídeo da câmera na chamada sem renegociar (efeito ligado/desligado). */
+function swapCameraTrack(camera: MediaStream, track: MediaStreamTrack) {
+  const old = camera.getVideoTracks()[0];
+  if (old === track) return;
+  if (old) camera.removeTrack(old);
+  camera.addTrack(track);
+  for (const { pc } of peers.values()) for (const sender of pc.getSenders()) if (old && sender.track === old) void sender.replaceTrack(track);
+  setV((v) => ({ mediaRev: v.mediaRev + 1 }));
+}
+
+/** Escolhe o efeito. Com a câmera ligada, muda na hora para todo mundo. */
+export function setCameraEffect(effect: CameraEffect) {
+  setV({ cameraEffect: effect });
+  savePrefs();
+  const camera = getV().camera;
+  if (!camera || !camRaw) return;
+  if (effect === 'none') {
+    if (!camFx) return;
+    swapCameraTrack(camera, camRaw);
+    camFx.stop();
+    camFx = null;
+  } else if (camFx) camFx.setEffect(effect);
+  else {
+    camFx = new CameraFx(camRaw, effect);
+    swapCameraTrack(camera, camFx.output);
+  }
+}
+
 /** Liga a câmera com um stream já aberto (o da prévia), sem abrir o dispositivo de novo. */
-export function startCamera(stream: MediaStream) {
+export function startCamera(raw: MediaStream) {
   if (!getV().channelId || getV().camera) {
-    stopStream(stream);
+    stopStream(raw);
     return;
   }
+  const stream = wrapCamera(raw);
   setV({ camera: stream });
   addStreamToPeers(stream);
   socket?.emit('voice:state', { cameraStreamId: stream.id });
@@ -1364,7 +1584,7 @@ export async function toggleCamera() {
   }
   if (camera) {
     removeStreamFromPeers(camera);
-    stopStream(camera);
+    releaseCamera(camera);
     setV({ camera: null });
     socket?.emit('voice:state', { cameraStreamId: null });
     return;
@@ -1376,16 +1596,20 @@ export async function toggleCamera() {
   cameraOpening = true;
   cameraCancelled = false;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
-      audio: false,
-    });
+    let saved: string | null = null;
+    try {
+      saved = localStorage.getItem('line.cameraId');
+    } catch {}
+    const raw = await navigator.mediaDevices
+      .getUserMedia({ video: cameraVideo(saved), audio: false })
+      .catch(() => navigator.mediaDevices.getUserMedia({ video: cameraVideo(null), audio: false }));
     // Desligou (ou saiu da chamada) enquanto a câmera abria: solta o dispositivo na hora.
     if (cameraCancelled || !getV().channelId) {
-      stopStream(stream);
+      stopStream(raw);
       return;
     }
-    rememberDevice('videoinput', stream.getVideoTracks()[0]?.getSettings().deviceId);
+    rememberDevice('videoinput', raw.getVideoTracks()[0]?.getSettings().deviceId);
+    const stream = wrapCamera(raw);
     setV({ camera: stream });
     addStreamToPeers(stream);
     socket?.emit('voice:state', { cameraStreamId: stream.id });
@@ -1724,7 +1948,7 @@ export async function switchCamera(deviceId: string) {
   let fresh: MediaStream;
   try {
     fresh = await navigator.mediaDevices.getUserMedia({
-      video: { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
+      video: cameraVideo(deviceId),
       audio: false,
     });
   } catch (err) {
@@ -1735,9 +1959,18 @@ export async function switchCamera(deviceId: string) {
     stopStream(fresh);
     return;
   }
-  const old = camera.getVideoTracks()[0];
   const track = fresh.getVideoTracks()[0];
   rememberDevice('videoinput', track?.getSettings().deviceId);
+  // Com efeito: só troca a fonte do efeito; a trilha da chamada continua a mesma.
+  if (camFx) {
+    camRaw?.stop();
+    camRaw = track;
+    camFx.setSource(track);
+    setV((v) => ({ mediaRev: v.mediaRev + 1 }));
+    return;
+  }
+  const old = camera.getVideoTracks()[0];
+  camRaw = track;
   if (old) camera.removeTrack(old);
   camera.addTrack(track);
   for (const { pc } of peers.values()) {
@@ -1807,7 +2040,11 @@ function startThumbs(stream: MediaStream, sourceId?: string) {
   v.srcObject = stream;
   void v.play().catch(() => {});
   thumbVideo = v;
+  let lastTick = 0;
   const tick = () => {
+    // Otimização do Cliente: prévia a cada 30 s em vez de 10 s.
+    if (liteOn('thumbs') && Date.now() - lastTick < 25_000) return;
+    lastTick = Date.now();
     const data = captureThumb();
     if (!data) return;
     lastThumb = data;
@@ -2466,7 +2703,8 @@ function addStream(pc: RTCPeerConnection, stream: MediaStream) {
   const isScreen = stream === getV().screen;
   for (const track of stream.getTracks()) {
     if (!isScreen || track.kind !== 'video') {
-      pc.addTrack(track, stream);
+      const sender = pc.addTrack(track, stream);
+      if (track.kind === 'video') void tuneCameraSender(sender);
       continue;
     }
     const { resolution, fps } = getV().screenQuality;
@@ -2896,7 +3134,7 @@ async function onDeviceChange() {
   }
 
   // Câmera em uso sumiu: troca para a anterior ou qualquer outra; sem nenhuma, desliga.
-  const camTrack = camera?.getVideoTracks()[0];
+  const camTrack = camera ? (camRaw ?? camera.getVideoTracks()[0]) : undefined;
   const camDevice = camTrack?.getSettings().deviceId;
   if (camera && camTrack && (camTrack.readyState === 'ended' || (camDevice && !cams.has(camDevice)))) {
     const next = previousDevice('videoinput', camDevice ?? '', cams) ?? [...cams].find((id) => id && id !== camDevice) ?? null;

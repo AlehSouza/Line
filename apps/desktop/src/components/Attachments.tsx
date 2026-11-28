@@ -5,7 +5,7 @@ import { createContext, Fragment, useContext, useEffect, useLayoutEffect, useRef
 import { api, fileUrl } from '@/lib/api';
 import { actions, useLine } from '@/lib/store';
 import { ageOf } from '@/lib/age';
-import { cx, Icons, Skeleton } from './ui';
+import { cx, Icons, Skeleton, StillImg } from './ui';
 import { VideoPlayer } from './VideoPlayer';
 import { imageMenuItems, openContextMenu, type MenuEntry } from './ContextMenu';
 import { looksNsfw } from '@/lib/nsfw';
@@ -425,8 +425,7 @@ function LoadingImage({ src, alt, compact, dims, fill, placeholder, coverOnly }:
       >
         {/* Mídia sensível revelada: a prévia borrada segura o lugar até a real chegar. */}
         {!loaded && (placeholder ? <CoverArt preview={placeholder} /> : <Skeleton className="absolute inset-0 rounded-none" />)}
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
+        <StillImg
           src={src}
           alt={alt}
           loading="lazy"
@@ -440,8 +439,7 @@ function LoadingImage({ src, alt, compact, dims, fill, placeholder, coverOnly }:
   return (
     <span className={cx('relative block', !loaded && (compact ? 'h-[120px] w-[200px]' : 'h-[220px] w-[320px]'))}>
       {!loaded && <Skeleton className="absolute inset-0 rounded-none" />}
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
+      <StillImg
         src={src}
         alt={alt}
         loading="lazy"
@@ -458,8 +456,7 @@ function TileMedia({ a, video }: { a: Attachment; video?: boolean }) {
   const url = useMediaUrl(a);
   if (!url) return <CoverArt preview={a.preview} />;
   if (video) return <video src={`${url}#t=0.1`} muted preload="metadata" className="h-full w-full object-cover" />;
-  // eslint-disable-next-line @next/next/no-img-element
-  return <img src={url} alt={a.filename} loading="lazy" decoding="async" className="h-full w-full object-cover" />;
+  return <StillImg src={url} alt={a.filename} loading="lazy" decoding="async" className="h-full w-full object-cover" />;
 }
 
 /** Mídia (imagem, GIF, WebP, vídeo...) que entra na grade. */

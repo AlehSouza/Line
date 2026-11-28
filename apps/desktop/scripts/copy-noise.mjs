@@ -54,3 +54,10 @@ if (typeof globalThis.TextDecoder === "undefined") {
 }
 `;
 writeFileSync(path.join(out, 'deepfilterWorklet.js'), textDecoder + worklet);
+
+// Efeitos da câmera (desfoque e plano de fundo): WebAssembly do MediaPipe em public/effects/wasm.
+// O modelo (selfie_segmenter_landscape.tflite) e os fundos ficam no repositório, em public/effects.
+const vision = path.join(path.dirname(require.resolve('@mediapipe/tasks-vision')), 'wasm');
+const effects = path.join(import.meta.dirname, '..', 'public', 'effects', 'wasm');
+mkdirSync(effects, { recursive: true });
+for (const f of ['vision_wasm_internal.js', 'vision_wasm_internal.wasm']) copyFileSync(path.join(vision, f), path.join(effects, f));

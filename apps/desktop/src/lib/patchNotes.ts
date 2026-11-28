@@ -58,17 +58,67 @@ export const PATCH_NOTES: PatchNote[] = [
     intro: 'As opções da chamada agora estão onde você clicar.',
     highlights: [
       {
+        icon: 'sparkles',
+        title: 'Desfoque e planos de fundo na câmera',
+        text: 'Clique em "Efeitos" na janela da câmera para desfocar o fundo (leve ou forte) ou trocar por uma imagem: sugestões de escritório e natureza, ou até 6 imagens suas. Tudo acontece no seu computador, e quem está na chamada já vê o resultado.',
+      },
+      {
+        icon: 'eye',
+        title: 'Escolha a qualidade e o FPS da sua câmera',
+        text: 'Na seta ao lado da câmera, em "Qualidade e FPS", você escolhe de 360p até o máximo que a sua webcam alcança, e a taxa de quadros que ela permite. Se um FPS só existir em uma qualidade menor, o Line avisa.',
+      },
+      {
+        icon: 'sparkles',
+        title: 'O Line está de cara nova',
+        text: 'Nosso símbolo agora é um gatinho, e o roxo do Line ficou mais intenso. Você vai encontrar o gatinho no ícone do app, na bandeja, nas notificações, no site e nos servidores que ainda não têm foto.',
+      },
+      {
         icon: 'mouse',
         title: 'Clique direito em qualquer lugar da chamada',
-        text: 'Clique com o botão direito em qualquer parte da chamada, até no espaço vazio, para mostrar ou esconder quem está sem vídeo, sua câmera, sua transmissão e as transmissões que você não está assistindo. No quadro de alguém, o clique direito continua trazendo as opções daquela pessoa.',
+        text: 'Clique com o botão direito em qualquer parte da chamada, até no espaço vazio, para mostrar ou esconder quem está sem vídeo, sua câmera, sua transmissão e as transmissões que você não está assistindo. No quadro de alguém, o clique direito traz as opções daquela pessoa e, logo abaixo, essas mesmas opções da chamada.',
       },
       {
         icon: 'image',
         title: 'Papel de parede no canal de voz',
         text: 'Em Editar canal, a nova aba Personalização deixa você escolher uma imagem de fundo para a chamada, uma cor por cima dela e o quanto essa cor aparece. Todo mundo que entra no canal vê o mesmo fundo.',
       },
+      {
+        icon: 'volume',
+        title: 'Músicas que entram e saem suaves',
+        text: 'As músicas do Agente agora começam subindo o volume e terminam sumindo devagar. Com mais músicas na fila, a próxima já vai entrando enquanto a atual acaba, como nos apps de música. Em Configurações do servidor → Agente → Som você liga, desliga e escolhe de 6 a 12 segundos de transição.',
+      },
+      {
+        icon: 'mic',
+        title: 'A música abre espaço para quem fala',
+        text: 'Quando alguém da chamada começa a falar, a música do Agente abaixa sozinha e volta quando a pessoa termina, para ninguém ser abafado no meio da frase. Dá para desligar na mesma aba Som.',
+      },
+      {
+        icon: 'zap',
+        title: 'Otimização do Cliente',
+        text: 'Nova opção em Configurações → Aplicativo → Desempenho que deixa o Line o mais leve possível: pausa as animações, tira os efeitos de transição e mostra GIFs e fotos animadas paradas até você passar o mouse. Dá para ligar tudo de uma vez ou escolher item por item.',
+      },
+      {
+        icon: 'wrench',
+        title: 'Campo de adicionar amigo mais caprichado',
+        text: 'O campo para adicionar amigo agora segue o mesmo visual dos outros campos do Line e ocupa a linha inteira, com o botão Enviar pedido logo ao lado.',
+      },
+      {
+        icon: 'shield',
+        title: 'Seu status fica entre amigos',
+        text: 'Nas Solicitações de amizade não aparece mais se a pessoa está disponível, ausente ou jogando algo. Só quem já é seu amigo vê o seu status.',
+      },
+      {
+        icon: 'sparkles',
+        title: 'Contadores redondinhos',
+        text: 'As bolinhas vermelhas com o número de pedidos e menções agora são círculos perfeitos, do mesmo tamanho na altura e na largura.',
+      },
     ],
     improvements: [
+      {
+        icon: 'headphones',
+        title: 'Status do canal de voz em letreiro',
+        text: 'Quando o status do canal de voz é grande demais para caber, ele passa devagar mostrando a frase inteira, como no visor de um rádio de carro, sempre que muda (por exemplo, quando troca a música) e de tempos em tempos. Passe o mouse para ler o status completo. Com Pausar animações ligado, ele fica parado.',
+      },
       {
         icon: 'headphones',
         title: 'Veja quem está no canal de voz antes de entrar',
@@ -109,8 +159,23 @@ export const PATCH_NOTES: PatchNote[] = [
         title: 'Menu de quem está na chamada mais completo',
         text: 'O volume da transmissão de alguém agora vai até 200%, os cargos da pessoa podem ser mudados ali mesmo e Sair da transmissão aparece em vermelho. Também dá para abrir a tela de alguém em tela cheia direto da grade, sem precisar colocar em destaque antes.',
       },
+      {
+        icon: 'sparkles',
+        title: 'Novidades em páginas',
+        text: 'As Novidades agora mostram uma atualização por página e abrem mais rápido. Use os números no canto de cima, à direita, para ver as atualizações anteriores. A área de comentários também ficou mais limpa, só com o que importa para comentar.',
+      },
     ],
     fixes: [
+      {
+        icon: 'sparkles',
+        title: 'Nomes em onda voltaram a se mexer',
+        text: 'O efeito de onda e o neon piscando do nome exibido voltam a aparecer, mesmo quando o computador está com as animações do sistema reduzidas.',
+      },
+      {
+        icon: 'sparkles',
+        title: 'Bandeiras de países de verdade',
+        text: 'As bandeiras dos países agora aparecem desenhadas nas mensagens, nas reações e no seletor de emojis, em vez de só as letras do país (como "BR").',
+      },
       {
         icon: 'message',
         title: 'Comentários apagados somem das Novidades',

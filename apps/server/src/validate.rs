@@ -411,11 +411,37 @@ pub struct UpdateProfile {
     pub bot_now_playing: Option<Option<String>>,
     /// Aviso no chat no lugar de cada comando do agente (vazio = padrão).
     pub bot_command_notes: Option<std::collections::BTreeMap<String, String>>,
+    /// Som da música do agente (fade, transição entre músicas, abaixar quando alguém fala).
+    pub bot_audio: Option<BotAudio>,
     /// Data de nascimento AAAA-MM-DD (null = apagar).
     #[serde(default, deserialize_with = "nullable")]
     pub birth_date: Option<Option<String>>,
     /// Borrar conteúdo sensível (+18) no chat.
     pub blur_sensitive: Option<bool>,
+}
+
+/// Como a música do agente entra e sai. Tudo ligado por padrão.
+#[derive(Deserialize, serde::Serialize, Clone, Copy)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BotAudio {
+    /// Começa subindo o volume e termina baixando.
+    pub fade: bool,
+    /// Mistura o fim de uma música com o começo da próxima.
+    pub crossfade: bool,
+    pub crossfade_secs: u8,
+    /// Abaixa a música enquanto alguém fala na chamada.
+    pub duck: bool,
+}
+
+impl Default for BotAudio {
+    fn default() -> Self {
+        Self {
+            fade: true,
+            crossfade: true,
+            crossfade_secs: 6,
+            duck: true,
+        }
+    }
 }
 
 impl UpdateProfile {
@@ -468,6 +494,11 @@ impl UpdateProfile {
             for v in notes.values() {
                 text(v, 1, 80, "O aviso do comando")?;
             }
+        }
+        if let Some(a) = &self.bot_audio
+            && !(6..=12).contains(&a.crossfade_secs)
+        {
+            return Err(validation("A transição entre músicas vai de 6 a 12 segundos"));
         }
         if let Some(Some(d)) = &mut self.birth_date {
             let date = chrono::NaiveDate::parse_from_str(d.trim(), "%Y-%m-%d")

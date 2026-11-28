@@ -170,8 +170,8 @@ function colorAt(el: Element, x: number, y: number): string | null {
 
 /** Painel do seletor (área SV + matiz + campo hex). */
 export function ColorPanel({ value, onChange }: { value: string; onChange: (hex: string) => void }) {
-  const [hsv, setHsv] = useState<Hsv>(() => hexToHsv(normalizeHex(value) ?? '#7c6af2'));
-  const [text, setText] = useState((normalizeHex(value) ?? '#7c6af2').toUpperCase());
+  const [hsv, setHsv] = useState<Hsv>(() => hexToHsv(normalizeHex(value) ?? '#5e3ed2'));
+  const [text, setText] = useState((normalizeHex(value) ?? '#5e3ed2').toUpperCase());
   const last = useRef(normalizeHex(value));
 
   // Valor mudou de fora (ex.: clicou numa cor pronta): sincroniza.
@@ -322,7 +322,7 @@ export function ColorPicker({
       {open &&
         createPortal(
           <div ref={pop} data-color-panel className="fixed z-[250] rounded-xl border border-edge bg-side p-3 shadow-2xl" style={pos}>
-            <ColorPanel value={value ?? '#7c6af2'} onChange={onChange} />
+            <ColorPanel value={value ?? '#5e3ed2'} onChange={onChange} />
           </div>,
           document.body,
         )}

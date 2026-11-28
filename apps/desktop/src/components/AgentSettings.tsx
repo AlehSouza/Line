@@ -1,16 +1,17 @@
 'use client';
 
-import type { PublicUser } from '@line/shared';
+import type { BotAudio, PublicUser } from '@line/shared';
 import * as L from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { api, fileUrl, type AgentReply } from '@/lib/api';
-import { DEFAULT_NOW_PLAYING, formatNowPlaying } from '@/lib/music';
+import { botAudioOf, CROSSFADE_MAX, CROSSFADE_MIN, DEFAULT_NOW_PLAYING, formatNowPlaying } from '@/lib/music';
 import { StyledName } from '@/lib/nameStyle';
 import { actions, useLine } from '@/lib/store';
 import { showError, toast } from './Dialogs';
 import { FullProfile } from './FullProfile';
 import { AGENT_COMMANDS, BotTag, DEFAULT_COMMAND_NOTES, useServerBot } from './Music';
-import { Avatar, Button, cx, ErrorText, Field, SwatchRow } from './ui';
+import { Avatar, Button, cx, ErrorText, Field, Slider, SwatchRow } from './ui';
+import { SwitchRow } from './Notifications';
 import { EmojiInput, EmojiTextarea } from './EmojiField';
 
 // ---------- Configurações do servidor → Agente → Personalizar ----------
@@ -33,7 +34,7 @@ const SAMPLE_TRACK = { title: 'Nome da música', author: 'Artista' };
 export function MusicSettings({ serverId }: { serverId: string }) {
   const [botId, setBotId] = useState<string | null>(null);
   const bot = useLine((s) => (botId ? s.users[botId] : undefined));
-  const [tab, setTab] = useState<'card' | 'call'>('card');
+  const [tab, setTab] = useState<'card' | 'call' | 'sound'>('card');
   const [error, setError] = useState('');
   // Aba Chamada (salva no botão).
   const [ringColor, setRingColor] = useState<string | null>(null);
@@ -109,6 +110,7 @@ export function MusicSettings({ serverId }: { serverId: string }) {
                 [
                   ['card', 'Cartão'],
                   ['call', 'Chamada'],
+                  ['sound', 'Som'],
                 ] as const
               ).map(([id, label]) => (
                 <button
@@ -125,8 +127,10 @@ export function MusicSettings({ serverId }: { serverId: string }) {
               <div className="flex h-[640px] max-h-[75vh] flex-col">
                 <FullProfile userId={bot.id} agentServerId={serverId} embedded onClose={() => {}} />
               </div>
-            ) : (
+            ) : tab === 'call' ? (
               <AgentCallPreview bot={bot} ringColor={ringColor} nowPlaying={nowPlaying} />
+            ) : (
+              <AgentSoundPreview audio={botAudioOf(style?.audio)} />
             )}
           </div>
 
@@ -180,6 +184,8 @@ export function MusicSettings({ serverId }: { serverId: string }) {
                   </Field>
                 )}
               </>
+            ) : tab === 'sound' ? (
+              <AgentSound audio={botAudioOf(style?.audio)} onSave={(botAudio) => quick({ botAudio })} />
             ) : (
               <>
                 <Field label="Cor do anel de fala" hint="A bolinha em volta da foto do agente na lista do canal de voz enquanto ele toca." group>
@@ -241,6 +247,116 @@ export function MusicSettings({ serverId }: { serverId: string }) {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/** Aba Som: como a música entra, sai e passa de uma para a outra. Salva na hora. */
+function AgentSound({ audio, onSave }: { audio: BotAudio; onSave: (a: BotAudio) => Promise<void> }) {
+  const [secs, setSecs] = useState(audio.crossfadeSecs);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => setSecs(audio.crossfadeSecs), [audio.crossfadeSecs]);
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current);
+  }, []);
+  const save = (patch: Partial<BotAudio>) => void onSave({ ...audio, crossfadeSecs: secs, ...patch });
+  return (
+    <>
+      <p className="rounded-lg border border-edge bg-rail px-3 py-2.5 text-sm text-soft">Vale para todo mundo que ouvir o agente neste servidor. Tudo salva na hora.</p>
+      <div className="divide-y divide-edge">
+        <SwitchRow
+          title="Fade in / Fade out"
+          hint="A música começa baixinho e vai subindo, e no fim vai sumindo devagar, sem cortar seco. Pular ou parar também desce o som em vez de cortar."
+          on={audio.fade}
+          onChange={(fade) => save({ fade })}
+        />
+        <SwitchRow
+          title="Transição entre músicas"
+          hint="Quando tem outra música na fila, ela já vai entrando enquanto a atual termina, uma por cima da outra."
+          on={audio.crossfade}
+          onChange={(crossfade) => save({ crossfade })}
+        />
+        {audio.crossfade && (
+          <div className="py-3">
+            <div className="mb-2 flex items-center justify-between text-sm">
+              <span className="font-medium">Duração da transição</span>
+              <span className="rounded bg-raise px-2 py-0.5 font-semibold tabular-nums">{secs} s</span>
+            </div>
+            <Slider
+              value={secs}
+              min={CROSSFADE_MIN}
+              max={CROSSFADE_MAX}
+              label="Duração da transição"
+              onChange={(v) => {
+                setSecs(v);
+                if (timer.current) clearTimeout(timer.current);
+                timer.current = setTimeout(() => void onSave({ ...audio, crossfadeSecs: v }), 500);
+              }}
+            />
+            <div className="mt-1 flex justify-between text-xs text-muted">
+              <span>{CROSSFADE_MIN} s</span>
+              <span>{CROSSFADE_MAX} s</span>
+            </div>
+          </div>
+        )}
+        <SwitchRow
+          title="Abaixar a música quando alguém fala"
+          hint="Enquanto alguém da chamada fala, a música fica mais baixa e volta sozinha quando a pessoa termina. Assim ninguém é abafado no meio da frase."
+          on={audio.duck}
+          onChange={(duck) => save({ duck })}
+        />
+      </div>
+    </>
+  );
+}
+
+/** Prévia da aba Som: as duas músicas se cruzando (ou uma saindo e a outra entrando). */
+function AgentSoundPreview({ audio }: { audio: BotAudio }) {
+  const W = 360;
+  const H = 120;
+  const top = 18;
+  const base = H - 22;
+  // Linha do tempo de 40 s: a música A termina em 30 s; com transição, a B começa X s antes.
+  const sx = (t: number) => 10 + (t / 40) * (W - 20);
+  const end = 30;
+  const x = audio.crossfade ? audio.crossfadeSecs : 0;
+  const bStart = end - x;
+  const fin = audio.fade ? 3 : 0.01;
+  const a = audio.crossfade
+    ? `M${sx(0)},${top} L${sx(end - x)},${top} L${sx(end)},${base}`
+    : `M${sx(0)},${top} L${sx(end - fin)},${top} L${sx(end)},${base}`;
+  const bIn = audio.crossfade ? x : audio.fade ? 2.5 : 0.01;
+  const b = `M${sx(bStart)},${base} L${sx(bStart + bIn)},${top} L${sx(40)},${top}`;
+  return (
+    <div className="space-y-2">
+      <div className="rounded-xl border border-edge bg-side p-3">
+        <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label="Como uma música passa para a outra">
+          <line x1={sx(0)} x2={sx(40)} y1={base} y2={base} className="stroke-edge" strokeWidth={1} />
+          <path d={a} fill="none" className="stroke-muted" strokeWidth={3} strokeLinejoin="round" strokeLinecap="round" />
+          <path d={b} fill="none" className="stroke-accent" strokeWidth={3} strokeLinejoin="round" strokeLinecap="round" />
+          {audio.crossfade && (
+            <>
+              <rect x={sx(bStart)} y={top - 8} width={sx(end) - sx(bStart)} height={base - top + 8} className="fill-accent/10" rx={4} />
+              <text x={(sx(bStart) + sx(end)) / 2} y={H - 6} textAnchor="middle" className="fill-soft text-[11px] font-semibold">
+                {x} s
+              </text>
+            </>
+          )}
+          <text x={sx(1)} y={top - 6} className="fill-muted text-[11px]">
+            Música atual
+          </text>
+          <text x={sx(39)} y={top - 6} textAnchor="end" className="fill-accent text-[11px]">
+            Próxima
+          </text>
+        </svg>
+      </div>
+      <p className="text-xs text-muted">
+        {audio.crossfade
+          ? `A próxima música entra ${x} segundos antes da atual acabar.`
+          : audio.fade
+            ? 'Uma música termina sumindo devagar e a próxima começa subindo.'
+            : 'Uma música termina e a próxima começa direto.'}
+      </p>
     </div>
   );
 }

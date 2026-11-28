@@ -435,7 +435,9 @@ pub fn apply(app: &Arc<App>, q: &Q, channel_id: &str, op: Op) -> bool {
             }
             Op::Ended(u) => {
                 let dur = s.current().and_then(|t| t.duration);
-                let near_end = dur.is_none_or(|d| s.position_ms(now) + 8000 >= d * 1000);
+                // Com a transição entre músicas ligada, o app avisa até 12 s antes do fim para a
+                // próxima já ir entrando enquanto esta sai.
+                let near_end = dur.is_none_or(|d| s.position_ms(now) + 14_000 >= d * 1000);
                 if u == current_uid && near_end {
                     next(s)
                 } else {

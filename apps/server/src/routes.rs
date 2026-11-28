@@ -1100,7 +1100,7 @@ async fn update_account(State(app): S, Me(me): Me, b: Bytes) -> Res {
         .ok_or_else(|| validation("Conta não encontrada"))?;
     app.to_user(&me, "self:update", &user);
     if let Some(public) = q.public_user(&me) {
-        app.to_users(&q.audience_of(&me), "user:update", &public);
+        app.user_updated(&q, &public);
     }
     ok(user)
 }
@@ -1174,7 +1174,7 @@ async fn update_me(State(app): S, Me(me): Me, b: Bytes) -> Res {
     );
     app.to_user(&me, "self:update", &user);
     if let Some(public) = q.public_user(&me) {
-        app.to_users(&q.audience_of(&me), "user:update", &public);
+        app.user_updated(&q, &public);
     }
     app.broadcast_presence(&q, &me);
     ok(user)
@@ -1421,9 +1421,8 @@ async fn update_server(State(app): S, Me(me): Me, Path(id): Path<String>, b: Byt
         // Quem exibe a tag precisa aparecer com a nova (ou sem nenhuma).
         for user_id in q.tag_users(&id) {
             if let Some(public) = q.public_user(&user_id) {
-                let mut to = q.audience_of(&user_id);
-                to.push(user_id.clone());
-                app.to_users(&to, "user:update", &public);
+                app.user_updated(&q, &public);
+                app.to_user(&user_id, "user:update", &public);
             }
         }
     }
@@ -2682,6 +2681,9 @@ async fn update_music_bot(State(app): S, Me(me): Me, Path(id): Path<String>, b: 
             bot_command_notes: p
                 .bot_command_notes
                 .map(|n| serde_json::to_string(&n).unwrap_or_else(|_| "{}".into())),
+            bot_audio: p
+                .bot_audio
+                .map(|a| serde_json::to_string(&a).unwrap_or_else(|_| "{}".into())),
         },
     );
     let bot = q.public_user(&bot.id).ok_or_else(|| not_found("Bot"))?;

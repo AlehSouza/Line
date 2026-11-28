@@ -83,6 +83,7 @@ pub struct UserRow {
     pub bot_ring_color: Option<String>,
     pub bot_now_playing: Option<String>,
     pub bot_command_notes: Option<String>,
+    pub bot_audio: Option<String>,
     /// Estilo do nome exibido (JSON: font, effect, colors).
     pub name_style: Option<String>,
     /// Só vem nas consultas da própria tabela users.
@@ -116,6 +117,7 @@ impl UserRow {
             bot_ring_color: r.get("bot_ring_color").unwrap_or(None),
             bot_now_playing: r.get("bot_now_playing").unwrap_or(None),
             bot_command_notes: r.get("bot_command_notes").unwrap_or(None),
+            bot_audio: r.get("bot_audio").unwrap_or(None),
             name_style: r.get("name_style").unwrap_or(None),
             birth_date: r.get("birth_date").unwrap_or(None),
             blur_sensitive: r.get::<_, i64>("blur_sensitive").unwrap_or(1) != 0,
@@ -123,7 +125,7 @@ impl UserRow {
     }
 }
 
-const USER_COLS: &str = "u.id, u.username, u.display_name, u.password_hash, u.avatar_color, u.bio, u.custom_status, u.status, u.created_at, u.avatar_id, u.banner_id, u.pronouns, u.thought, u.bot_server_id, u.tag_server_id, u.bot_name_color, u.bot_tag_color, u.bot_tag_text, u.bot_ring_color, u.bot_now_playing, u.bot_command_notes, u.name_style";
+const USER_COLS: &str = "u.id, u.username, u.display_name, u.password_hash, u.avatar_color, u.bio, u.custom_status, u.status, u.created_at, u.avatar_id, u.banner_id, u.pronouns, u.thought, u.bot_server_id, u.tag_server_id, u.bot_name_color, u.bot_tag_color, u.bot_tag_text, u.bot_ring_color, u.bot_now_playing, u.bot_command_notes, u.bot_audio, u.name_style";
 /// Canais base: (tipo, nome, descrição), na ordem em que aparecem.
 pub const BASE_CHANNELS: [(&str, &str, &str); 4] = [
     ("rules", "Regras", "As regras do servidor."),
@@ -305,6 +307,8 @@ pub struct ProfilePatch {
     pub bot_now_playing: Option<Option<String>>,
     /// JSON já validado dos avisos por comando (None = não mexe).
     pub bot_command_notes: Option<String>,
+    /// JSON já validado do som da música do agente (None = não mexe).
+    pub bot_audio: Option<String>,
 }
 
 #[derive(Default)]
@@ -471,6 +475,11 @@ impl Q<'_> {
                 now_playing: row.bot_now_playing.clone(),
                 command_notes: row
                     .bot_command_notes
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str(s).ok())
+                    .unwrap_or_else(|| serde_json::json!({})),
+                audio: row
+                    .bot_audio
                     .as_deref()
                     .and_then(|s| serde_json::from_str(s).ok())
                     .unwrap_or_else(|| serde_json::json!({})),
@@ -883,6 +892,9 @@ impl Q<'_> {
         if let Some(v) = patch.bot_command_notes {
             set("bot_command_notes", v.into());
         }
+        if let Some(v) = patch.bot_audio {
+            set("bot_audio", v.into());
+        }
         if !sets.is_empty() {
             values.push(id.to_string().into());
             ok(self.c.execute(
@@ -891,6 +903,24 @@ impl Q<'_> {
             ));
         }
         self.self_user(id).unwrap()
+    }
+
+    /// Quem recebe presença e status personalizado: como `audience_of`, mas pedido de amizade
+    /// pendente não conta (só amizade aceita).
+    pub fn presence_audience_of(&self, user_id: &str) -> Vec<String> {
+        self.ids(
+            "SELECT m2.user_id AS id FROM members m1 JOIN members m2 ON m1.server_id = m2.server_id WHERE m1.user_id = ?1
+             UNION
+             SELECT r2.user_id FROM channel_recipients r1 JOIN channel_recipients r2 ON r1.channel_id = r2.channel_id WHERE r1.user_id = ?1
+             UNION
+             SELECT addressee_id FROM friendships WHERE requester_id = ?1 AND status = 'accepted'
+             UNION
+             SELECT requester_id FROM friendships WHERE addressee_id = ?1 AND status = 'accepted'",
+            [user_id],
+        )
+        .into_iter()
+        .filter(|id| id != user_id)
+        .collect()
     }
 
     /// Todo mundo que deve ser avisado quando a presença/perfil deste usuário mudar:
@@ -2996,11 +3026,13 @@ impl Q<'_> {
         } else {
             "incoming"
         };
-        Some(Friend {
-            user: self.public_user(other_id)?,
-            state,
-            since,
-        })
+        let mut user = self.public_user(other_id)?;
+        if state == "incoming" || state == "outgoing" {
+            // Pedido pendente: sem presença nem status personalizado até aceitar.
+            user.presence = "offline";
+            user.custom_status = None;
+        }
+        Some(Friend { user, state, since })
     }
 
     pub fn friends(&self, user_id: &str) -> Vec<Friend> {

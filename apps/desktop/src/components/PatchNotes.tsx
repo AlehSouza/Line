@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import * as L from 'lucide-react';
 import { api, type PatchNoteSocial } from '@/lib/api';
@@ -42,17 +42,39 @@ function formatDate(iso: string) {
 /** Emojis que aparecem sempre embaixo da nota, mesmo sem ninguém ter reagido. */
 const QUICK = ['🔥', '❤️', '👏', '🎉', '😮', '😂'];
 
-/** Página "Novidades": banner, faixa da última versão e as notas, da mais nova para a mais antiga. */
+/**
+ * Uma atualização por página: cada nota (uma por dia) é a sua própria página. Várias subidas no mesmo
+ * dia vão para a mesma nota, então atualizam a mesma página. Só a página aberta carrega comentários.
+ */
+const PER_PAGE = 1;
+
+/** Página "Novidades": banner, faixa da última versão e as notas, da mais nova para a mais antiga, em páginas. */
 export function PatchNotesView() {
   const latest = PATCH_NOTES[0];
+  const pages = Math.max(1, Math.ceil(PATCH_NOTES.length / PER_PAGE));
+  const [page, setPage] = useState(0);
+  const scroller = useRef<HTMLDivElement>(null);
+  const notes = PATCH_NOTES.slice(page * PER_PAGE, (page + 1) * PER_PAGE);
+
+  const goTo = (p: number) => {
+    const next = Math.min(pages - 1, Math.max(0, p));
+    if (next === page) return;
+    setPage(next);
+    scroller.current?.scrollTo({ top: 0 });
+  };
+
+  const pager = pages > 1 && <Pager page={page} pages={pages} onChange={goTo} />;
+
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="flex h-12 items-center px-4 md:hidden">
+    <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
+      <div className="flex h-12 items-center justify-between px-4 md:hidden">
         <MobileBack />
+        {pager}
       </div>
 
       {/* Banner */}
       <div className="relative overflow-hidden bg-gradient-to-br from-accent/45 via-accent/10 to-main px-10 pt-14 pb-12 max-md:px-4 max-md:pt-6 max-md:pb-8">
+        {pager && <div className="absolute top-4 right-6 z-10 max-md:hidden">{pager}</div>}
         <div aria-hidden className="pointer-events-none absolute -top-24 -right-16 size-80 rounded-full bg-accent/30 blur-3xl" />
         <div aria-hidden className="pointer-events-none absolute -bottom-32 left-1/3 size-72 rounded-full bg-sun/15 blur-3xl" />
         <L.ScrollText aria-hidden strokeWidth={1.2} className="pointer-events-none absolute top-6 right-10 size-44 rotate-12 text-fg/10 max-md:hidden" />
@@ -71,6 +93,12 @@ export function PatchNotesView() {
       {latest && (
         <a
           href={`#nota-${latest.id}`}
+          onClick={(e) => {
+            if (page === 0) return;
+            e.preventDefault();
+            setPage(0);
+            requestAnimationFrame(() => document.getElementById(`nota-${latest.id}`)?.scrollIntoView());
+          }}
           className="flex items-center gap-3 border-y border-accent/30 bg-accent/15 px-10 py-3 text-sm text-fg hover:bg-accent/20 max-md:px-4"
         >
           <span className="mx-auto flex w-full max-w-4xl items-center gap-3">
@@ -85,11 +113,57 @@ export function PatchNotesView() {
       )}
 
       <div className="mx-auto max-w-4xl px-10 py-12 max-md:px-4 max-md:py-8">
-        {PATCH_NOTES.map((note, i) => (
-          <Note key={note.id} note={note} latest={i === 0} last={i === PATCH_NOTES.length - 1} />
+        {notes.map((note, i) => (
+          <Note key={note.id} note={note} latest={note.id === latest?.id} last={i === notes.length - 1} />
         ))}
+        {pages > 1 && (
+          <div className="mt-16 flex justify-end">
+            <Pager page={page} pages={pages} onChange={goTo} />
+          </div>
+        )}
       </div>
     </div>
+  );
+}
+
+/** Números das páginas que aparecem: a primeira, a última e as vizinhas da atual; o resto vira reticências. */
+function pageList(page: number, pages: number): (number | null)[] {
+  const out: (number | null)[] = [];
+  for (let p = 0; p < pages; p++) {
+    if (p === 0 || p === pages - 1 || Math.abs(p - page) <= 1) out.push(p);
+    else if (out[out.length - 1] !== null) out.push(null);
+  }
+  return out;
+}
+
+/** Controle de páginas: anterior, números e próxima. */
+function Pager({ page, pages, onChange }: { page: number; pages: number; onChange: (p: number) => void }) {
+  const btn = 'flex h-8 min-w-8 items-center justify-center rounded-lg px-2 text-sm font-bold tabular-nums transition-colors disabled:pointer-events-none disabled:opacity-40';
+  return (
+    <nav aria-label="Páginas das novidades" className="flex items-center gap-1 rounded-xl border border-edge bg-main/70 p-1 backdrop-blur">
+      <button title="Página anterior" disabled={page === 0} onClick={() => onChange(page - 1)} className={cx(btn, 'text-soft hover:bg-fg/10 hover:text-fg')}>
+        <L.ChevronLeft size={18} />
+      </button>
+      {pageList(page, pages).map((p, i) =>
+        p === null ? (
+          <span key={`gap-${i}`} className="px-1 text-sm text-muted">
+            …
+          </span>
+        ) : (
+          <button
+            key={p}
+            onClick={() => onChange(p)}
+            aria-current={p === page ? 'page' : undefined}
+            className={cx(btn, p === page ? 'bg-accent text-on-accent' : 'text-soft hover:bg-fg/10 hover:text-fg')}
+          >
+            {p + 1}
+          </button>
+        ),
+      )}
+      <button title="Próxima página" disabled={page === pages - 1} onClick={() => onChange(page + 1)} className={cx(btn, 'text-soft hover:bg-fg/10 hover:text-fg')}>
+        <L.ChevronRight size={18} />
+      </button>
+    </nav>
   );
 }
 

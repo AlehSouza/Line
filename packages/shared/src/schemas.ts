@@ -41,6 +41,10 @@ export const updateProfileSchema = z.object({
   botNowPlaying: z.string().max(100).nullable().optional(),
   /** Aviso no chat no lugar de cada comando do agente ({ hoje: "Perguntou sobre Hoje para o Agente" }); vazio = padrão. */
   botCommandNotes: z.record(z.string(), z.string().max(80)).optional(),
+  /** Som da música do agente: fade, transição entre músicas (6 a 12 s) e abaixar quando alguém fala. */
+  botAudio: z
+    .object({ fade: z.boolean(), crossfade: z.boolean(), crossfadeSecs: z.number().int().min(6).max(12), duck: z.boolean() })
+    .optional(),
 });
 
 export const createServerSchema = z.object({

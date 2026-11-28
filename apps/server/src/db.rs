@@ -588,6 +588,10 @@ const MIGRATIONS: &[&str] = &[
     r#"
   ALTER TABLE channels ADD COLUMN look TEXT;
 "#,
+    // Agente: como a música entra e sai (fade, transição entre músicas, abaixar quando alguém fala), em JSON.
+    r#"
+  ALTER TABLE users ADD COLUMN bot_audio TEXT;
+"#,
 ];
 
 pub fn open_database(file: &str) -> rusqlite::Result<Connection> {

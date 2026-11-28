@@ -40,6 +40,8 @@ pub struct BotStyle {
     pub now_playing: Option<String>,
     /// Aviso do chat no lugar de cada comando ({"hoje": "Perguntou sobre Hoje para o Agente"}).
     pub command_notes: serde_json::Value,
+    /// Som da música: { fade, crossfade, crossfadeSecs (6 a 12), duck }; {} = tudo no padrão (ligado, 6 s).
+    pub audio: serde_json::Value,
 }
 
 #[derive(Clone, Debug, Serialize)]

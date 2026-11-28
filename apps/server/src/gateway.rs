@@ -113,6 +113,26 @@ impl App {
         self.to_users(&without, "server:update", &hidden);
     }
 
+    /// `user:update` do perfil de `user_id`: quem só tem pedido de amizade pendente recebe sem
+    /// presença nem status personalizado.
+    pub fn user_updated(&self, q: &Q, user: &crate::model::PublicUser) {
+        let full = q.presence_audience_of(&user.id);
+        let pending: Vec<String> = q
+            .audience_of(&user.id)
+            .into_iter()
+            .filter(|id| !full.contains(id))
+            .collect();
+        self.to_users(&full, "user:update", user);
+        if !pending.is_empty() {
+            let hidden = crate::model::PublicUser {
+                presence: "offline",
+                custom_status: None,
+                ..user.clone()
+            };
+            self.to_users(&pending, "user:update", &hidden);
+        }
+    }
+
     pub fn broadcast_presence(&self, q: &Q, user_id: &str) {
         let Some(user) = q.public_user(user_id) else {
             return;
@@ -120,7 +140,7 @@ impl App {
         let payload = json!({ "userId": user_id, "presence": user.presence, "customStatus": user.custom_status });
         // Inclui o próprio usuário para sincronizar outras janelas/dispositivos.
         let mut audience = vec![user_id.to_string()];
-        audience.extend(q.audience_of(user_id));
+        audience.extend(q.presence_audience_of(user_id));
         self.to_users(&audience, "presence:update", &payload);
     }
 
