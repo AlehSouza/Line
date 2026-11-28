@@ -78,7 +78,8 @@
         "headerImage": "installer/header.bmp",
         "sidebarImage": "installer/sidebar.bmp",
         "uninstallerIcon": "icons/icon.ico",
-        "uninstallerHeaderImage": "installer/header.bmp"
+        "uninstallerHeaderImage": "installer/header.bmp",
+        "installerHooks": "installer/hooks.nsh"
       }
     },
     "publisher": "Line",
