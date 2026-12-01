@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # install.lastversion.update: atualiza o Line da VPS para a última versão da branch principal no GitHub.
-# Baixa o código em /opt/line/src (git, repo público), faz um backup do banco e roda o install.sh.
+# Baixa o código em /opt/line/src (git), faz um backup do banco e roda o install.sh.
 # Dados (/var/lib/line), segredos (/etc/line/*.env, turn-secret) e backups não são tocados.
 #
 # Uso:  install.lastversion.update            atualiza se houver versão nova
@@ -8,7 +8,9 @@
 # Instalado em /usr/local/bin pelo install.sh. Log completo em /root/line-install.log.
 set -euo pipefail
 
-REPO="https://github.com/AlehSouza/Line.git"
+# Repositório privado: /etc/line/repo tem o endereço por ssh (git@github.com:AlehSouza/Line.git) e
+# /root/.ssh/config usa a chave só de leitura (deploy key) para o github.com.
+REPO="${LINE_REPO:-$(cat /etc/line/repo 2>/dev/null || echo https://github.com/AlehSouza/Line.git)}"
 REF="${LINE_REF:-main}"
 SRC=/opt/line/src
 LOG=/root/line-install.log
