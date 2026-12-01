@@ -270,15 +270,34 @@ async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Nenhuma atualização disponível.".to_string())?;
+    // Baixa com tudo aberto (a chamada continua); só sai da chamada na hora de instalar.
+    let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    leave_call_for_update(&app).await;
     mark_updating(&app);
-    update
-        .download_and_install(|_, _| {}, || {})
-        .await
-        .map_err(|e| {
-            let _ = take_updated_marker(&app);
-            e.to_string()
-        })?;
+    update.install(bytes).map_err(|e| {
+        let _ = take_updated_marker(&app);
+        update_failed_rejoin(&app);
+        e.to_string()
+    })?;
     app.restart();
+}
+
+/// Antes de baixar a atualização: a janela principal sai da chamada (mic, câmera e tela param e o
+/// servidor fica sabendo). Sem isso a pessoa seguia na chamada, com o mic aberto, enquanto o Line
+/// sumia para atualizar. Espera um pouco para o aviso de saída chegar ao servidor.
+async fn leave_call_for_update(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window(MAIN) {
+        if w.eval("window.lineLeaveVoiceForUpdate && window.lineLeaveVoiceForUpdate()").is_ok() {
+            tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        }
+    }
+}
+
+/// A atualização falhou e o Line continua aberto: volta para a chamada de onde saiu.
+fn update_failed_rejoin(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window(MAIN) {
+        let _ = w.eval("window.lineUpdateFailed && window.lineUpdateFailed()");
+    }
 }
 
 const SPLASH: &str = "splash";
@@ -401,9 +420,10 @@ async fn startup_update(app: &tauri::AppHandle, splash: &WebviewWindow) -> bool 
     let mut got = 0usize;
     let mut last = -1.0f64;
     let s2 = splash.clone();
-    mark_updating(app);
-    let result = update
-        .download_and_install(
+    // Baixa com o Line aberto e a chamada seguindo (a janelinha fica atrás). Só depois de baixar
+    // sai da chamada, traz a janelinha para a frente e instala (o app fecha e reabre onde estava).
+    let downloaded = update
+        .download(
             |chunk, total| {
                 got += chunk;
                 if let Some(total) = total.filter(|t| *t > 0) {
@@ -414,14 +434,26 @@ async fn startup_update(app: &tauri::AppHandle, splash: &WebviewWindow) -> bool 
                     }
                 }
             },
-            || splash_status(&s2, "Instalando...", None),
+            || {},
         )
         .await;
+    let result = match downloaded {
+        Ok(bytes) => {
+            splash_status(splash, "Instalando...", None);
+            let _ = splash.show();
+            let _ = splash.set_focus();
+            leave_call_for_update(app).await;
+            mark_updating(app);
+            update.install(bytes)
+        }
+        Err(err) => Err(err),
+    };
     match result {
         // macOS: a versão nova já está no lugar, só reabrir.
         Ok(()) => app.restart(),
         Err(err) => {
             let _ = take_updated_marker(app);
+            update_failed_rejoin(app);
             tracing::warn!("falha ao instalar atualização: {err}");
             splash_status(splash, "Não deu para atualizar agora. Abrindo o Line...", Some(-1.0));
             tokio::time::sleep(Duration::from_millis(1500)).await;
@@ -557,7 +589,15 @@ async fn run_update_window(app: tauri::AppHandle) -> Result<(), String> {
         return Ok(());
     }
     let splash = create_splash(&app).map_err(|e| e.to_string())?;
+    // Com o Line aberto, a janelinha fica atrás enquanto procura e baixa: dá para seguir usando
+    // (e na chamada). Ela vem para a frente só na hora de instalar.
+    if let Some(main) = app.get_webview_window(MAIN) {
+        if main.is_visible().unwrap_or(false) {
+            let _ = main.set_focus();
+        }
+    }
     if !startup_update(&app, &splash).await {
+        let _ = splash.set_focus();
         splash_status(&splash, "Você já está na versão mais nova.", Some(-1.0));
         tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
     }

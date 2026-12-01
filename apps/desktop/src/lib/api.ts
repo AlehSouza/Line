@@ -269,6 +269,10 @@ export const api = {
   sendResetLink: () => request<{ email: string }>('POST', '/users/@me/password/link'),
   resetPassword: (token: string, newPassword: string) =>
     request<{ username: string }>('POST', '/auth/reset', { token, newPassword }),
+  /** Link do email de confirmação (não precisa estar logado). */
+  verifyEmail: (token: string) => request<{ email: string }>('POST', '/auth/verify-email', { token }),
+  /** Manda de novo o link de confirmação para o email da conta. */
+  resendEmailVerification: () => request<{ email: string; verified: boolean }>('POST', '/users/@me/email/verify'),
   login: (username: string, password: string) => request<AuthResponse>('POST', '/auth/login', { username, password }),
 
   me: () => request<SelfUser>('GET', '/users/@me'),
@@ -438,6 +442,8 @@ export const api = {
   deleteSound: (serverId: string, id: string) => request<void>('DELETE', `/servers/${enc(serverId)}/sounds/${enc(id)}`),
 
   iceServers: () => request<{ iceServers: RTCIceServer[] }>('GET', '/voice/ice'),
+  /** Acesso ao servidor de mídia da chamada em que estou (transmissões com muita gente). */
+  sfuToken: () => request<{ url: string; room: string; token: string }>('GET', '/voice/sfu'),
 
   dms: () => request<Channel[]>('GET', '/dms'),
   openDm: (userIds: string[], name?: string) => request<Channel>('POST', '/dms', { userIds, name }),

@@ -951,7 +951,19 @@ function FitBox({ aspect, children, className }: { aspect: number | null; childr
   );
 }
 
-export function VoiceStage({ channel, compact }: { channel: Channel; compact?: boolean }) {
+export function VoiceStage({
+  channel,
+  compact,
+  expanded,
+  onToggleExpand,
+}: {
+  channel: Channel;
+  /** Chamada no privado: fica em cima da conversa, sem cabeçalho próprio. */
+  compact?: boolean;
+  /** Chamada no privado expandida: ocupa o espaço da conversa toda. */
+  expanded?: boolean;
+  onToggleExpand?: () => void;
+}) {
   const inCall = useVoice((v) => v.channelId === channel.id);
   const connecting = useVoice((v) => v.connecting && v.channelId === channel.id);
   const error = useVoice((v) => v.error);
@@ -995,7 +1007,7 @@ export function VoiceStage({ channel, compact }: { channel: Channel; compact?: b
   if (!inCall) {
     return (
       <div
-        className={cx('relative flex flex-col overflow-hidden', compact ? 'h-[45%] min-h-64 border-b border-edge' : 'min-h-0 flex-1')}
+        className={cx('relative flex flex-col overflow-hidden', compact && !expanded ? 'h-[45%] min-h-64 border-b border-edge' : 'min-h-0 flex-1')}
         style={{
           background:
             'radial-gradient(120% 80% at 50% 110%, color-mix(in srgb, var(--color-accent) 70%, transparent) 0%, color-mix(in srgb, var(--color-accent) 25%, transparent) 45%, transparent 75%), linear-gradient(to bottom, var(--color-rail), color-mix(in srgb, var(--color-accent) 18%, var(--color-rail)))',
@@ -1039,7 +1051,7 @@ export function VoiceStage({ channel, compact }: { channel: Channel; compact?: b
   }
 
   return (
-    <div className={cx('relative flex flex-col bg-rail', compact ? 'h-[45%] min-h-64 border-b border-edge' : 'min-h-0 flex-1')}>
+    <div className={cx('relative flex flex-col bg-rail', compact && !expanded ? 'h-[45%] min-h-64 border-b border-edge' : 'min-h-0 flex-1')}>
       <ChannelBackdrop look={channel.look} />
       {fullTile && (
         <StreamFullscreen
@@ -1062,6 +1074,23 @@ export function VoiceStage({ channel, compact }: { channel: Channel; compact?: b
           )}
           <CallMusicBar channelId={channel.id} />
         </header>
+      )}
+      {compact && (
+        // Chamada no privado: status da chamada (com letreiro) e o botão de expandir, como no canal de voz.
+        <div className="relative flex h-9 shrink-0 items-center gap-2 px-3 pt-2">
+          <div className="max-w-[min(420px,60%)] min-w-0">
+            <VoiceStatusLine channelId={channel.id} />
+          </div>
+          {onToggleExpand && (
+            <button
+              title={expanded ? 'Recolher chamada' : 'Expandir chamada'}
+              onClick={onToggleExpand}
+              className="ml-auto flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-fg"
+            >
+              {expanded ? <Icons.Shrink size={16} /> : <Icons.Expand size={16} />}
+            </button>
+          )}
+        </div>
       )}
 
       <div

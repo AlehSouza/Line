@@ -190,6 +190,8 @@ export interface SelfUser extends PublicUser {
   email?: string | null;
   /** false em conta criada pelo Google que ainda não definiu senha. */
   hasPassword?: boolean;
+  /** O email foi confirmado (link do email, código ou Google). */
+  emailVerified?: boolean;
   /** Data de nascimento (AAAA-MM-DD); libera mídias +18 a partir dos 18 anos. */
   birthDate?: string | null;
   /** Mídias +18 aparecem atrás de um aviso até clicar (padrão: ligado). */

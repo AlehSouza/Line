@@ -7,6 +7,7 @@ import { actions, displayNameIn, permsOf, topPosition, useLine } from '@/lib/sto
 import { hasPerm, Perm } from '@line/shared';
 import { joinVoice } from '@/lib/voice';
 import { cx, Icons } from './ui';
+import { useHoverSubmenu } from '@/lib/hoverMenu';
 import { showError, toast } from './Dialogs';
 
 /**
@@ -292,7 +293,7 @@ function MenuBox({ x, y, items }: { x: number; y: number; items: MenuEntry[] }) 
 function SubmenuItem({ label, render }: { label: string; render: () => ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState(false);
+  const { open, setOpen, onMouseLeave } = useHoverSubmenu();
   const [left, setLeft] = useState(false);
   const [top, setTop] = useState(0);
   const show = () => {
@@ -310,7 +311,7 @@ function SubmenuItem({ label, render }: { label: string; render: () => ReactNode
     setTop(overflow > 0 ? -Math.min(overflow, item.top - 8) : 0);
   }, [open]);
   return (
-    <div ref={ref} className="relative" onMouseEnter={show} onMouseLeave={() => setOpen(false)}>
+    <div ref={ref} className="relative" onMouseEnter={show} onMouseLeave={onMouseLeave}>
       <button
         role="menuitem"
         onClick={() => (open ? setOpen(false) : show())}

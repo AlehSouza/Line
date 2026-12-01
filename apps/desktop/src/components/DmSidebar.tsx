@@ -1,7 +1,7 @@
 'use client';
 
 import { mobile } from '@/lib/mobile';
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { hasUnseenPatchNote, markPatchNotesSeen } from '@/lib/patchNotes';
 
 import { useShallow } from 'zustand/react/shallow';
@@ -15,6 +15,7 @@ import { openContextMenu } from './ContextMenu';
 import { dmNotifyItems, MentionBadge, MutedIcon } from './Notifications';
 import { personMenu, pinEntry } from './PersonMenu';
 import { isClosed, useDmPrefs } from '@/lib/dmPrefs';
+import { VoiceChannelMembers } from './Voice';
 import type { Channel } from '@line/shared';
 
 export function DmSidebar() {
@@ -50,7 +51,8 @@ export function DmSidebar() {
     const count = active || muted ? 0 : mentionCount(st, dm.id);
     const bold = !active && !muted && !!unread[dm.id];
     return (
-      <div key={dm.id} className={cx('group relative', muted && !active && 'opacity-50 hover:opacity-80')} onContextMenu={(e) => openContextMenu(e, !isGroup && others[0] ? personMenu(others[0].id, dm.id) : [pinEntry(dm.id), 'sep', ...dmNotifyItems(dm.id)])}>
+      <Fragment key={dm.id}>
+      <div className={cx('group relative', muted && !active && 'opacity-50 hover:opacity-80')} onContextMenu={(e) => openContextMenu(e, !isGroup && others[0] ? personMenu(others[0].id, dm.id) : [pinEntry(dm.id), 'sep', ...dmNotifyItems(dm.id)])}>
         <button
           onClick={() => {
             actions.goHome(dm.id);
@@ -101,6 +103,9 @@ export function DmSidebar() {
           </button>
         )}
       </div>
+      {/* Chamada rolando nessa conversa: quem está nela, quem fala, status e "Ao Vivo", igual embaixo de um canal de voz. */}
+      <VoiceChannelMembers channelId={dm.id} />
+      </Fragment>
     );
   };
 

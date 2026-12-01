@@ -52,6 +52,11 @@ export function ChatView({ channel }: { channel: Channel }) {
   const canPost = useLine((s) => hasPerm(channelPermsOf(s, channel.id, s.me?.id), Perm.SendMessages));
 
   const callActive = useVoice((v) => v.channelId === channel.id || Object.values(v.states).some((s) => s.channelId === channel.id));
+  // Chamada no privado expandida: ocupa a conversa toda, igual a um canal de voz. Volta ao normal ao trocar de conversa.
+  const [callBig, setCallBig] = useState(false);
+  useEffect(() => setCallBig(false), [channel.id]);
+  const inMyCall = useVoice((v) => v.channelId === channel.id);
+  const bigCall = isDm && inMyCall && callBig;
   const composer = useRef<ComposerHandle>(null);
   const drop = useFileDrop(composer);
   const canPin = useLine((s) => {
@@ -102,8 +107,8 @@ export function ChatView({ channel }: { channel: Channel }) {
           {!news && typeof window !== 'undefined' && !window.line?.window && <InboxButton size={20} className="rounded-md p-1.5 text-soft hover:bg-hover" />}
         </div>
       </header>
-      {isDm && callActive && <VoiceStage channel={channel} compact />}
-      {news ? (
+      {isDm && callActive && <VoiceStage channel={channel} compact expanded={bigCall} onToggleExpand={() => setCallBig((b) => !b)} />}
+      {bigCall ? null : news ? (
         <>
           {/* Comentários das Novidades: caixa no topo, os meus primeiro e o resto do mais novo ao mais antigo. */}
           <div className="pt-3">
@@ -115,7 +120,7 @@ export function ChatView({ channel }: { channel: Channel }) {
         <MessageList channel={channel} title={title} />
       )}
       {/* Canal de Notas e Atualizações sem permissão para publicar: só leitura, sem caixa de texto. */}
-      {!news && !(channel.base && !canPost) && (
+      {!news && !bigCall && !(channel.base && !canPost) && (
         <Composer ref={composer} channel={channel} placeholder={news ? 'Escreva um comentário…' : isDm ? `Conversar com ${title}` : `Conversar em #${channel.name}`} />
       )}
     </div>

@@ -7,7 +7,8 @@ import { defaultNoiseModel, disposeNoiseSuppressor, resumeNoiseSuppressor, suppr
 import { api } from './api';
 import { detectGame, hasGameDetection, hasNativeScreen, startNativeScreen } from './nativeScreen';
 import { hasPerm, Perm } from '@line/shared';
-import { actions, channelPermsOf, useLine } from './store';
+import { actions, channelPermsOf, displayNameIn, useLine } from './store';
+import { isSfuStream, leaveSfu, setSfuHooks, SFU_PREFIX, sfuPublishScreen, sfuRefresh, sfuReplaceScreen, sfuRetuneScreen, sfuUnpublishScreen, sfuWatch } from './sfu';
 import { toast } from '@/components/Dialogs';
 import { playSfx, sfxLoop, startSfxLoop, stopSfxLoop } from './sfx';
 import { needsNsfwGate } from './nsfwGate';
@@ -407,6 +408,43 @@ export const useVoice = create<VoiceStore>(() => ({
 const setV = useVoice.setState;
 const getV = useVoice.getState;
 
+/**
+ * Tela pelo servidor de mídia: com 3 ou mais pessoas na chamada, a minha tela sobe uma vez só para o
+ * servidor (sfu.ts) em vez de uma cópia por pessoa que assiste. Voz e câmera seguem pela malha P2P.
+ */
+const SFU_MIN_OTHERS = 2;
+let screenViaSfu = false;
+/** Id anunciado da minha tela: com o prefixo, quem assiste sabe que ela vem pelo servidor de mídia. */
+const screenAnnounceId = (screen: MediaStream | null) => (screen ? (screenViaSfu ? SFU_PREFIX + screen.id : screen.id) : null);
+
+setSfuHooks({
+  keyFor: (userId) => {
+    const sid = getV().states[userId]?.screenStreamId;
+    return isSfuStream(sid) ? sid : null;
+  },
+  wants: (userId) => {
+    const v = getV();
+    return !!v.watching[userId] && !!v.channelId && v.states[userId]?.channelId === v.channelId;
+  },
+  onStream: (userId, key, stream, prev) => {
+    if (!stream) {
+      if (prev) dropRemoteStream(prev.id);
+      dropRemoteStream(key);
+      return;
+    }
+    setV((v) => ({ streams: { ...v.streams, [key]: stream }, mediaRev: v.mediaRev + 1 }));
+    if (stream.getAudioTracks().length) {
+      attachAudio(userId, stream);
+      const el = audioEls.get(stream.id);
+      if (el) {
+        el.dataset.screen = '1';
+        applyPeerAudio(el);
+      }
+    }
+  },
+  iceServers: freshIceServers,
+});
+
 interface Peer {
   pc: RTCPeerConnection;
   polite: boolean;
@@ -559,12 +597,15 @@ export function bindVoiceSocket(s: LineSocket, userId: string) {
         else if (!!prev?.muted !== !!state.muted) playSfx(state.muted ? 'userMuted' : 'userUnmuted');
       }
     }
+    const prevScreen = getV().states[uid]?.screenStreamId;
     setV((v) => {
       const states = { ...v.states };
       if (state) states[uid] = state;
       else if (states[uid]?.channelId === channelId) delete states[uid];
       return { states };
     });
+    const nextScreen = getV().states[uid]?.screenStreamId;
+    if (uid !== myId && prevScreen !== nextScreen && (isSfuStream(prevScreen) || isSfuStream(nextScreen))) sfuRefresh(uid);
     stopDeadRing();
     if (uid === myId) return applyMute();
     // Parou de transmitir (ou saiu): na próxima vez, assistir de novo é escolha minha.
@@ -734,7 +775,46 @@ export function forgetVoiceForUpdate() {
   }
 }
 
+/**
+ * A atualização vai começar (o app some enquanto baixa e instala): sai da chamada agora, de forma
+ * limpa, para ninguém ficar com microfone, câmera ou tela abertos sem saber. A chamada fica guardada
+ * e o Line volta para ela quando reabrir na versão nova.
+ */
+/** Canal de onde saí para atualizar (para voltar se a atualização falhar). */
+let leftForUpdate: string | null = null;
+
+export function leaveVoiceForUpdate() {
+  const channelId = getV().channelId;
+  if (!channelId) return;
+  leftForUpdate = channelId;
+  saveResume('local', 10 * 60_000);
+  let kept: string | null = null;
+  try {
+    kept = localStorage.getItem(RESUME_KEY);
+  } catch {
+    // nada
+  }
+  void leaveVoice(true, false);
+  try {
+    if (kept) localStorage.setItem(RESUME_KEY, kept);
+  } catch {
+    // sem armazenamento: só não volta sozinho
+  }
+}
+
+/** A atualização falhou e o app continua aberto: volta para a chamada de antes. */
+function rejoinAfterFailedUpdate() {
+  const channelId = leftForUpdate;
+  leftForUpdate = null;
+  forgetVoiceForUpdate();
+  if (channelId && !getV().channelId) void joinVoice(channelId, false);
+}
+
 if (typeof window !== 'undefined') {
+  // Chamados pelo app desktop logo antes de baixar a atualização e se ela falhar.
+  const w = window as unknown as { lineLeaveVoiceForUpdate?: () => void; lineUpdateFailed?: () => void };
+  w.lineLeaveVoiceForUpdate = leaveVoiceForUpdate;
+  w.lineUpdateFailed = rejoinAfterFailedUpdate;
   // Mantém o registro vivo enquanto estou numa chamada; ao recarregar, ele ainda está no prazo.
   setInterval(() => saveResume(), 10_000);
   window.addEventListener('pagehide', () => saveResume());
@@ -842,7 +922,7 @@ async function rejoin(channelId: string) {
   setV({ connecting: false });
   // Reenvia câmera/tela se já estavam ligadas (reconexão).
   const { camera, screen } = getV();
-  if (camera || screen) socket.emit('voice:state', { cameraStreamId: camera?.id ?? null, screenStreamId: screen?.id ?? null });
+  if (camera || screen) socket.emit('voice:state', { cameraStreamId: camera?.id ?? null, screenStreamId: screenAnnounceId(screen) });
   for (const p of res.peers) if (!peers.has(p.userId)) createPeer(p.userId);
   startSpeakingLoop();
   startStatsLoop();
@@ -857,6 +937,8 @@ export async function leaveVoice(notify = true, sound = true) {
   if (notify) socket?.emit('voice:leave');
   if (cameraOpening) cameraCancelled = true;
   cleanupPeers();
+  screenViaSfu = false;
+  void leaveSfu();
   releaseCamera(getV().camera);
   stopStream(getV().screen);
   stopMic();
@@ -919,7 +1001,7 @@ function applyPeerAudio(el: HTMLAudioElement) {
   const peer = el.dataset.peer ?? '';
   const forced = myId ? states[myId]?.serverDeafened : false;
   // O áudio da tela vem no mesmo stream do vídeo da tela; o resto é a voz.
-  const isScreen = !!states[peer]?.screenStreamId && el.dataset.stream === states[peer]?.screenStreamId;
+  const isScreen = el.dataset.screen === '1' || (!!states[peer]?.screenStreamId && el.dataset.stream === states[peer]?.screenStreamId);
   const off = deafened || !!forced || (isScreen ? !!screenMuted[peer] || !watching[peer] : !!localMuted[peer]);
   const volume = Math.min(2, Math.max(0, ((isScreen ? screenVolume[peer] : userVolume[peer]) ?? 1) * (outputVolume ?? 1)));
   const boost = volume > 1 ? boostFor(el) : null;
@@ -998,6 +1080,9 @@ export function setWatching(userId: string, on: boolean) {
   if (!!getV().watching[userId] !== on) playSfx(on ? 'streamJoin' : 'streamLeave');
   setV((v) => ({ watching: { ...v.watching, [userId]: on } }));
   send(userId, { type: 'watch', on });
+  // Tela pelo servidor de mídia: assina (ou larga) a tela lá.
+  const here = getV().channelId;
+  if (here && isSfuStream(getV().states[userId]?.screenStreamId)) void sfuWatch(here, userId);
   applyMute();
 }
 
@@ -1711,11 +1796,30 @@ export async function toggleScreen(source?: { id: string; audio: boolean }): Pro
     screenSize = opened.size;
     currentSource = source ?? null;
     currentFps = getV().screenQuality.fps;
+    // Chamada com 3+ pessoas: a tela vai pelo servidor de mídia (se ele estiver no ar).
+    const here = getV().channelId as string;
+    const { resolution, fps } = getV().screenQuality;
+    screenViaSfu =
+      othersIn(here) >= SFU_MIN_OTHERS &&
+      (await sfuPublishScreen(here, stream, {
+        maxBitrate: capKbps(resolution, fps) * 1000,
+        maxFramerate: encoderFps(fps),
+        codec: sfuCodec(resolution, fps),
+        fps,
+      }));
+    // Parou ou saiu da chamada enquanto entrava no servidor de mídia.
+    if (gen !== screenGen || getV().channelId !== here) {
+      if (screenViaSfu) void sfuUnpublishScreen();
+      screenViaSfu = false;
+      opened.stop?.();
+      stopStream(stream);
+      return null;
+    }
     watchGame(source);
     setV({ screen: stream });
-    addStreamToPeers(stream);
+    if (!screenViaSfu) addStreamToPeers(stream);
     startThumbs(stream, source?.id);
-    socket?.emit('voice:state', { screenStreamId: stream.id });
+    socket?.emit('voice:state', { screenStreamId: screenAnnounceId(stream) });
     playSfx('streamStarted');
     return null;
   } catch (err) {
@@ -1740,6 +1844,7 @@ function retuneScreen() {
   const video = screen.getVideoTracks()[0];
   const { resolution, fps } = getV().screenQuality;
   if (video) video.contentHint = fps >= 60 ? 'motion' : 'detail';
+  if (screenViaSfu) void sfuRetuneScreen(capKbps(resolution, fps) * 1000, encoderFps(fps));
   for (const [id, { pc }] of peers) {
     if (!watchers.has(id)) continue;
     for (const sender of pc.getSenders()) if (video && sender.track === video) void retuneScreenSender(sender, resolution, fps);
@@ -1910,6 +2015,9 @@ function applySwitch(screen: MediaStream, opened: Awaited<ReturnType<typeof open
     // Fonte nova tem som e a antiga não tinha: o som entra na conexão (renegocia só o áudio).
     if (newAudio && !hadAudio) pc.addTrack(newAudio, screen);
   }
+  if (screenViaSfu) {
+    void sfuReplaceScreen(screen).then(() => sfuRetuneScreen(capKbps(resolution, fps) * 1000, encoderFps(fps)));
+  }
   for (const t of oldTracks) t.stop();
   nativeStop = opened.stop;
   nativePaused = opened.pausedSince;
@@ -1985,6 +2093,8 @@ function stopScreen() {
   if (!screen) return;
   removeStreamFromPeers(screen);
   dropPausedScreens();
+  if (screenViaSfu) void sfuUnpublishScreen();
+  screenViaSfu = false;
   watchers.clear();
   if (myId) {
     const me = myId;
@@ -2158,7 +2268,7 @@ function createPeer(peerId: string): Peer {
   if (mic) for (const t of mic.getTracks()) preferRed(pc, pc.addTrack(t, mic));
   const { camera, screen } = getV();
   if (camera) addStream(pc, camera);
-  if (screen && watchers.has(peerId)) addStream(pc, screen);
+  if (screen && watchers.has(peerId) && !screenViaSfu) addStream(pc, screen);
   // Quem chega vê a miniatura da minha tela antes de escolher assistir.
   if (screen && lastThumb) {
     const thumb = lastThumb;
@@ -2227,11 +2337,12 @@ async function onSignal(from: string, signal: VoiceSignal) {
     const { screen } = getV();
     if (signal.on) {
       // Já assistia e a tela já está nesta conexão: nada a fazer. Conexão nova (a pessoa deu F5): manda de novo.
-      if (watchers.has(from) && (!screen || sendsStream(pc, screen))) return;
+      if (watchers.has(from) && (!screen || screenViaSfu || sendsStream(pc, screen))) return;
       watchers.add(from);
       if (screen) {
         // Voltou a assistir: religa os envios pausados (sem renegociar); se não der, envia do zero.
-        if (!resumeScreen(peer, screen)) addStream(pc, screen);
+        // Pelo servidor de mídia quem assiste pega a tela lá: aqui só conta quem está vendo.
+        if (!screenViaSfu && !resumeScreen(peer, screen)) addStream(pc, screen);
         playSfx('streamJoin');
         sendViewers();
       }
@@ -2239,7 +2350,7 @@ async function onSignal(from: string, signal: VoiceSignal) {
       if (!watchers.delete(from)) return;
       if (screen) {
         // Só pausa (replaceTrack null): sair e voltar a assistir não mexe na negociação, que quebrava a tela.
-        pauseScreen(peer, screen);
+        if (!screenViaSfu) pauseScreen(peer, screen);
         playSfx('streamLeave');
         sendViewers();
       }
@@ -2387,7 +2498,7 @@ function onResync(from: string, peer: Peer, wantsScreen: boolean, hard: boolean)
       watchers.add(from);
       sendViewers();
     }
-    if (!sendsStream(pc, screen) && !resumeScreen(peer, screen)) {
+    if (!screenViaSfu && !sendsStream(pc, screen) && !resumeScreen(peer, screen)) {
       addStream(pc, screen);
       changed = true;
     }
@@ -2436,7 +2547,7 @@ function checkCallHealth() {
       if (streamId && got !== 'ok') wanted.push([streamId, isScreen, got]);
     };
     check(st.cameraStreamId, false);
-    if (v.watching[peerId]) check(st.screenStreamId, true);
+    if (v.watching[peerId] && !isSfuStream(st.screenStreamId)) check(st.screenStreamId, true);
     for (const [streamId, isScreen, got] of wanted) {
       const key = `${peerId}:${streamId}`;
       seen.add(key);
@@ -2803,13 +2914,20 @@ function preferHardwareCodec(transceiver: RTCRtpTransceiver, resolution: Resolut
   }
 }
 
+/** Codec da tela pelo servidor de mídia: o da placa de vídeo, senão o mesmo padrão da malha P2P. */
+function sfuCodec(resolution: Resolution, fps: Fps): 'h264' | 'vp9' {
+  if (hwCodecs.has('video/h264')) return 'h264';
+  if (hwCodecs.has('video/vp9')) return 'vp9';
+  return fps >= 60 || (resolution !== '720' && resolution !== '1080') ? 'h264' : 'vp9';
+}
+
 /**
  * Sem isto o WebRTC começa a estimar a banda em ~300 kbps e sobe aos poucos: os primeiros
  * segundos saem em blocos. Na descrição do outro lado (que vale para o meu envio) marca a taxa
  * inicial da conexão para a qualidade escolhida. Só no Chromium/WebView2/WebKit (libwebrtc); o adaptador do Linux ignora.
  */
 function tuneScreenSdp(sdp: string, peerId: string) {
-  if (!getV().screen || !watchers.has(peerId)) return sdp;
+  if (!getV().screen || screenViaSfu || !watchers.has(peerId)) return sdp;
   if ((window as unknown as { __lineRtc?: { adapter?: boolean } }).__lineRtc?.adapter) return sdp;
   const { resolution, fps } = getV().screenQuality;
   const cap = RESOLUTIONS[resolution].kbps[fps];
@@ -3063,11 +3181,13 @@ function stopSpeakingLoop() {
   lastLoud.clear();
 }
 
-/** Participantes de um canal, em ordem de chegada. */
+/** Participantes de um canal, em ordem alfabética do nome exibido (apelido do servidor quando houver). */
 export function participants(states: Record<string, VoiceState>, channelId: string): VoiceState[] {
+  const line = useLine.getState();
+  const name = (st: VoiceState) => displayNameIn(line, st.serverId, st.userId);
   return Object.values(states)
     .filter((s) => s.channelId === channelId)
-    .sort((a, b) => a.joinedAt.localeCompare(b.joinedAt));
+    .sort((a, b) => name(a).localeCompare(name(b), 'pt-BR', { sensitivity: 'base', numeric: true }) || a.joinedAt.localeCompare(b.joinedAt));
 }
 
 // ---------- celular: aba em segundo plano ----------

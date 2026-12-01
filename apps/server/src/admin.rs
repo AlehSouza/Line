@@ -284,6 +284,13 @@ async fn stats(State(app): S, Admin(_): Admin) -> Res {
         obj.insert("liveCalls".into(), json!(live));
         obj.insert("musicPlaying".into(), json!(playing));
         obj.insert("version".into(), json!(crate::VERSION));
+        // Última rodada do backup (gravada pelo line-backup na VPS); null = nunca rodou.
+        let backup = app
+            .uploads_dir
+            .parent()
+            .and_then(|d| std::fs::read_to_string(d.join("backup-status.json")).ok())
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        obj.insert("backup".into(), backup.unwrap_or(Value::Null));
     }
     ok(stats)
 }

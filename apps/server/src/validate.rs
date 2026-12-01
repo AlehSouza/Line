@@ -361,6 +361,20 @@ impl ResetPassword {
 }
 
 #[derive(Deserialize)]
+pub struct VerifyEmail {
+    pub token: String,
+}
+
+impl VerifyEmail {
+    pub fn check(self) -> ApiResult<Self> {
+        if self.token.is_empty() || self.token.len() > 128 {
+            return Err(validation("Link de confirmação inválido"));
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Deserialize)]
 pub struct Login {
     pub username: String,
     pub password: String,

@@ -53,6 +53,62 @@ export type PatchNote = {
 
 export const PATCH_NOTES: PatchNote[] = [
   {
+    id: '2026-12-01',
+    title: 'Canais de voz em ordem',
+    intro: 'Ficou mais fácil achar quem está na chamada.',
+    highlights: [
+      {
+        icon: 'monitor',
+        title: 'Transmissões que aguentam a sala cheia',
+        text: 'Em chamadas com três pessoas ou mais, a sua tela chega para todo mundo com a mesma qualidade, sem pesar mais na sua internet nem no seu computador a cada pessoa que entra para assistir.',
+      },
+      {
+        icon: 'headphones',
+        title: 'Pessoas em ordem alfabética',
+        text: 'Quem está num canal de voz agora aparece em ordem alfabética pelo nome, tanto na lista de canais quanto na chamada. Sem diferença entre letras maiúsculas e acentos.',
+      },
+      {
+        icon: 'monitor',
+        title: 'Chamada com amigo do tamanho que você quiser',
+        text: 'Na chamada privada, o botão de expandir faz a chamada ocupar a conversa inteira, igual a um canal de voz. Clique de novo para voltar a ver as mensagens.',
+      },
+      {
+        icon: 'message',
+        title: 'Status também na chamada privada',
+        text: 'Quem está na chamada com um amigo pode definir um status contando o que está rolando, com o mesmo letreiro dos canais de voz.',
+      },
+      {
+        icon: 'eye',
+        title: 'Veja quem está na chamada pela lista de conversas',
+        text: 'Embaixo de cada conversa com chamada rolando aparecem as pessoas, quem está falando, quem está mutado e o selo Ao Vivo. Passe o mouse no selo para ver a prévia e assistir à transmissão.',
+      },
+    ],
+    improvements: [
+      {
+        icon: 'shield',
+        title: 'Confirme seu email',
+        text: 'Quem cria a conta com email recebe um link para confirmar o endereço. Enquanto não confirmar, um aviso no topo e a página Minha conta deixam você pedir o link de novo, e assim fica mais fácil recuperar o acesso se esquecer a senha.',
+      },
+      {
+        icon: 'refresh',
+        title: 'Suas coisas guardadas com mais segurança',
+        text: 'Mensagens, fotos e arquivos agora ganham todo dia uma cópia de segurança extra, guardada em outro lugar e protegida, para que nada se perca mesmo se algo der errado.',
+      },
+    ],
+    fixes: [
+      {
+        icon: 'mouse',
+        title: 'Submenus que não fogem do mouse',
+        text: 'Opções como "Convidar para o servidor" no cartão de perfil ficam abertas enquanto você leva o mouse até a lista, mesmo indo na diagonal. Vale para todos os menus com setinha ao lado.',
+      },
+      {
+        icon: 'shield',
+        title: 'Atualizar o app tira você da chamada',
+        text: 'Enquanto a versão nova baixa, você continua usando o Line e segue na chamada normalmente. Só na hora de instalar você sai da chamada de verdade (microfone, câmera e tela param e todos veem), e quando o Line reabre ele volta para onde você estava.',
+      },
+    ],
+  },
+  {
     id: '2026-11-28',
     title: 'Opções da chamada a um clique',
     intro: 'As opções da chamada agora estão onde você clicar.',

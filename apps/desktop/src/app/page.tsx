@@ -6,6 +6,7 @@ import { AuthScreen } from '@/components/AuthScreen';
 import { ContextMenuHost } from '@/components/ContextMenu';
 import { TitleBar } from '@/components/TitleBar';
 import { UpdateBanner } from '@/components/UpdateBanner';
+import { EmailVerifyBanner, handleVerifyLink } from '@/components/EmailVerify';
 import { Logo } from '@/components/ui';
 import { logout, restoreSession } from '@/lib/session';
 import { useLine } from '@/lib/store';
@@ -17,6 +18,8 @@ export default function Home() {
   useEffect(() => {
     // Link de redefinir senha: abre a página dele mesmo com alguém logado (a troca derruba as sessões).
     if (new URLSearchParams(window.location.search).has('reset')) logout();
+    // Link de confirmar email: confirma e limpa a URL (logado ou não).
+    void handleVerifyLink();
     restoreSession().finally(() => setBooting(false));
   }, []);
 
@@ -24,6 +27,7 @@ export default function Home() {
     <div className="flex h-screen flex-col supports-[height:100dvh]:h-dvh">
       <TitleBar />
       <UpdateBanner />
+      {token && !booting && <EmailVerifyBanner />}
       <div className="min-h-0 flex-1">{booting ? <Booting /> : token ? <AppShell /> : <AuthScreen />}</div>
       <ContextMenuHost />
     </div>

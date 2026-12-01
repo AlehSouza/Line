@@ -248,6 +248,17 @@ function loading() {
 
 // ---------- visão geral ----------
 
+/** Último backup: atrasado (mais de 36 h) ou com erro aparece em vermelho. */
+function backupTile(b) {
+  if (!b) return tile('Backup', '—', h('span', { class: 'error' }, 'nunca rodou'));
+  const at = new Date(b.at);
+  const late = Date.now() - at.getTime() > 36 * 3600 * 1000;
+  const when = at.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+  if (!b.ok) return tile('Backup', 'Falhou', h('span', { class: 'error' }, `${when} · ${b.error || 'erro'}`));
+  const where = b.offsite === 'ok' ? 'na VPS e fora dela' : 'só na VPS';
+  return tile('Backup', late ? 'Atrasado' : 'OK', h('span', late ? { class: 'error' } : {}, `${when} · ${bytes(b.bytes || 0)} · ${where}`));
+}
+
 function tile(label, value, sub) {
   return h('div', { class: 'tile' }, h('div', { class: 'label' }, label), h('div', { class: 'value' }, value), sub && h('div', { class: 'sub' }, sub));
 }
@@ -331,6 +342,7 @@ async function overview() {
       tile('Denúncias abertas', num(s.reports.open), h('a', { href: '#reports' }, 'ver denúncias')),
       tile('Bugs e melhorias', num(s.reports.feedbackOpen), h('a', { href: '#feedback' }, 'ver relatos')),
       tile('Suspensos', num(s.users.banned), `${num(s.users.google)} contas com Google`),
+      backupTile(s.backup),
     ),
     h('h2', {}, 'Últimos 30 dias'),
     h('div', { class: 'grid2' }, chartCard('Membros novos por dia', s.series.signups), chartCard('Mensagens por dia', s.series.messages), chartCard('Entradas em chamadas por dia', s.series.calls), chartCard('Músicas pedidas por dia', s.series.music)),

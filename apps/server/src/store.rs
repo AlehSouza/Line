@@ -69,6 +69,7 @@ pub struct UserRow {
     pub created_at: String,
     /// Só vem nas consultas da própria tabela users (as junções não trazem).
     pub email: Option<String>,
+    pub email_verified: bool,
     pub avatar_id: Option<String>,
     pub banner_id: Option<String>,
     pub pronouns: String,
@@ -105,6 +106,7 @@ impl UserRow {
             status_until: r.get("status_until").unwrap_or(None),
             created_at: r.get("created_at")?,
             email: r.get::<_, Option<String>>("email").unwrap_or(None),
+            email_verified: r.get::<_, i64>("email_verified").unwrap_or(0) != 0,
             avatar_id: r.get("avatar_id").unwrap_or(None),
             banner_id: r.get("banner_id").unwrap_or(None),
             pronouns: r.get("pronouns").unwrap_or_default(),
@@ -540,6 +542,7 @@ impl Q<'_> {
             created_at: row.created_at.clone(),
             email: row.email.clone(),
             has_password: !row.password_hash.is_empty() && row.password_hash != "google",
+            email_verified: row.email_verified,
             birth_date: row.birth_date.clone(),
             blur_sensitive: row.blur_sensitive,
         }
@@ -587,6 +590,66 @@ impl Q<'_> {
         ok(self
             .c
             .execute("UPDATE users SET email_verified = 1 WHERE id = ?", [id]));
+    }
+
+    /// Novo link de confirmação de email (os anteriores da conta deixam de valer).
+    pub fn create_email_verification(&self, user_id: &str, email: &str, token_hash: &str, hours: i64) {
+        let now = now_iso();
+        let expires = (chrono::Utc::now() + chrono::Duration::hours(hours))
+            .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string();
+        ok(self.c.execute(
+            "UPDATE email_verifications SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
+            params![now, user_id],
+        ));
+        ok(self
+            .c
+            .execute("DELETE FROM email_verifications WHERE expires_at < ?", [&now]));
+        ok(self.c.execute(
+            "INSERT INTO email_verifications (token_hash, user_id, email, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
+            params![token_hash, user_id, email, now, expires],
+        ));
+    }
+
+    /// Já mandou um link de confirmação nos últimos `secs` segundos.
+    pub fn email_verification_recent(&self, user_id: &str, secs: i64) -> bool {
+        let since = (chrono::Utc::now() - chrono::Duration::seconds(secs))
+            .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string();
+        ok(self
+            .c
+            .query_row(
+                "SELECT 1 FROM email_verifications WHERE user_id = ? AND created_at > ? LIMIT 1",
+                params![user_id, since],
+                |_| Ok(()),
+            )
+            .optional())
+        .is_some()
+    }
+
+    /// Usa o link (uma vez só, dentro da validade). Confirma a conta só se o email ainda for o
+    /// mesmo para o qual o link foi mandado. Devolve (conta, email).
+    pub fn consume_email_verification(&self, token_hash: &str) -> Option<(String, String)> {
+        let now = now_iso();
+        let row: Option<(String, String)> = ok(self
+            .c
+            .query_row(
+                "SELECT user_id, email FROM email_verifications WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
+                params![token_hash, now],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional());
+        let (user_id, email) = row?;
+        ok(self.c.execute(
+            "UPDATE email_verifications SET used_at = ? WHERE token_hash = ?",
+            params![now, token_hash],
+        ));
+        let current = self.user_row(&user_id)?.email?;
+        if !current.eq_ignore_ascii_case(&email) {
+            return None;
+        }
+        self.set_email_verified(&user_id);
+        Some((user_id, email))
     }
 
     /// Momento (unix, segundos) a partir do qual os tokens valem. None = conta não existe.

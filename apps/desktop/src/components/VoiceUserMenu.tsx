@@ -34,6 +34,7 @@ import { cx, Icons, Slider } from "./ui";
 import { hasPerm, Perm } from "@line/shared";
 import { confirmDialog } from './Dialogs';
 import { RolesSubmenu } from './ContextMenu';
+import { useHoverSubmenu } from "@/lib/hoverMenu";
 import { placeAt, useFloating } from "@/lib/floating";
 
 /** Quem pode silenciar ("Silenciar membros") ou mover/desconectar ("Mover membros") os outros na voz. */
@@ -135,8 +136,8 @@ export function VoiceUserMenu({
       !!s.members[serverId]?.[userId] &&
       hasPerm(permsOf(s, serverId, s.me?.id), Perm.ManageRoles),
   );
-  const [rolesOpen, setRolesOpen] = useState(false);
-  const [moveOpen, setMoveOpen] = useState(false);
+  const { open: rolesOpen, setOpen: setRolesOpen, onMouseEnter: rolesEnter, onMouseLeave: rolesLeave } = useHoverSubmenu();
+  const { open: moveOpen, setOpen: setMoveOpen, onMouseEnter: moveEnter, onMouseLeave: moveLeave } = useHoverSubmenu();
   const [error, setError] = useState("");
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: x, top: y });
@@ -310,8 +311,8 @@ export function VoiceUserMenu({
       {serverId && canRoles && (
         <div
           className="relative"
-          onMouseEnter={() => setRolesOpen(true)}
-          onMouseLeave={() => setRolesOpen(false)}
+          onMouseEnter={rolesEnter}
+          onMouseLeave={rolesLeave}
         >
           <Item onClick={() => setRolesOpen((v) => !v)} arrow>
             Cargos
@@ -458,14 +459,15 @@ export function VoiceUserMenu({
       {!isBot && (isMe || canModerate) && otherVoice.length > 0 && (
         <div
           className="relative"
-          onMouseEnter={() => setMoveOpen(true)}
-          onMouseLeave={() => setMoveOpen(false)}
+          onMouseEnter={moveEnter}
+          onMouseLeave={moveLeave}
         >
           <Item onClick={() => setMoveOpen((v) => !v)} arrow>
             Mover para
           </Item>
           {moveOpen && (
-            <div className="absolute top-0 left-full z-10 ml-1 max-h-72 w-52 space-y-0.5 overflow-y-auto rounded-lg border border-edge bg-rail p-1.5 shadow-2xl">
+            <div className="absolute top-0 left-full z-10 pl-1">
+            <div className="max-h-72 w-52 space-y-0.5 overflow-y-auto rounded-lg border border-edge bg-rail p-1.5 shadow-2xl">
               {otherVoice.map((c) => (
                 <Item key={c.id} onClick={moveTo(c.id)}>
                   <span className="flex items-center gap-1.5 truncate">
@@ -474,6 +476,7 @@ export function VoiceUserMenu({
                   </span>
                 </Item>
               ))}
+            </div>
             </div>
           )}
         </div>

@@ -21,7 +21,7 @@ export DEBIAN_FRONTEND=noninteractive
 echo "==> Pacotes do sistema"
 apt-get update -q
 apt-get install -y -q git curl ca-certificates gnupg build-essential pkg-config coturn \
-  debian-keyring debian-archive-keyring apt-transport-https iptables-persistent openssl sqlite3
+  debian-keyring debian-archive-keyring apt-transport-https iptables-persistent openssl sqlite3 rclone
 
 if ! command -v caddy >/dev/null; then
   echo "==> Caddy"
@@ -73,6 +73,11 @@ if [ ! -f /etc/line/turn-secret ]; then openssl rand -hex 32 > /etc/line/turn-se
 TURN_SECRET="$(cat /etc/line/turn-secret)"
 chmod 600 /etc/line/turn-secret
 
+# Servidor de mídia (LiveKit): transmissões com 3+ pessoas passam por ele em vez da malha P2P.
+if [ ! -f /etc/line/livekit-secret ]; then openssl rand -hex 32 > /etc/line/livekit-secret; fi
+LIVEKIT_SECRET="$(cat /etc/line/livekit-secret)"
+chmod 600 /etc/line/livekit-secret
+
 cat > /etc/line/line.env <<ENV
 PORT=4000
 HOST=127.0.0.1
@@ -80,6 +85,9 @@ DATA_DIR=/var/lib/line
 WEB_DIR=/opt/line/web
 TURN_URLS=turn:$DOMAIN:3478,turn:$DOMAIN:3478?transport=tcp,turns:$DOMAIN:5349?transport=tcp
 TURN_SECRET=$TURN_SECRET
+LIVEKIT_URL=wss://$DOMAIN/sfu
+LIVEKIT_API_KEY=line
+LIVEKIT_API_SECRET=$LIVEKIT_SECRET
 RUST_LOG=info
 ENV
 chmod 640 /etc/line/line.env && chgrp line /etc/line/line.env
@@ -165,6 +173,10 @@ $DOMAIN {
 	redir /app /app/
 	handle_path /app/* {
 		reverse_proxy 127.0.0.1:4000
+	}
+	# Servidor de mídia (LiveKit): só a sinalização passa aqui; a mídia vai direto nas portas 7881/7882.
+	handle_path /sfu/* {
+		reverse_proxy 127.0.0.1:7880
 	}
 	handle {
 		reverse_proxy 127.0.0.1:4000
@@ -312,22 +324,135 @@ open_port tcp 3478
 open_port udp 3478
 open_port tcp 5349
 open_port udp "$TURN_MIN:$TURN_MAX"
+open_port tcp 7881
+open_port udp 7882
 netfilter-persistent save >/dev/null
 
-echo "==> Backup diário do banco (/var/backups/line, guarda 14 dias)"
+LIVEKIT_VERSION="${LIVEKIT_VERSION:-1.9.0}"
+echo "==> Servidor de mídia (LiveKit $LIVEKIT_VERSION)"
+if [ -n "$PUBLIC_IP" ]; then LK_IP="node_ip: $PUBLIC_IP"; else LK_IP="use_external_ip: true"; fi
+if ! /opt/line/livekit-server --version 2>/dev/null | grep -q "$LIVEKIT_VERSION"; then
+  TMP_LK="$(mktemp -d)"
+  curl -fsSL "https://github.com/livekit/livekit/releases/download/v$LIVEKIT_VERSION/livekit_${LIVEKIT_VERSION}_linux_amd64.tar.gz" \
+    | tar -xz -C "$TMP_LK"
+  install -m 755 "$TMP_LK/livekit-server" /opt/line/livekit-server
+  rm -rf "$TMP_LK"
+fi
+cat > /etc/line/livekit.yaml <<LK
+# Gerado pelo install.sh. A sinalização só escuta na máquina (o Caddy entrega em /sfu);
+# a mídia usa 7881/tcp e 7882/udp. O TURN fica com o coturn do Line.
+port: 7880
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  $LK_IP
+keys:
+  line: $LIVEKIT_SECRET
+room:
+  empty_timeout: 60
+  departure_timeout: 20
+logging:
+  level: warn
+LK
+chmod 640 /etc/line/livekit.yaml && chgrp line /etc/line/livekit.yaml
+cat > /etc/systemd/system/line-livekit.service <<'UNIT'
+[Unit]
+Description=Servidor de mídia do Line (LiveKit)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=line
+Group=line
+ExecStart=/opt/line/livekit-server --config /etc/line/livekit.yaml
+Restart=always
+RestartSec=2
+# A VPS é pequena: o servidor do Line tem prioridade e o LiveKit não pode comer toda a memória.
+Nice=5
+MemoryMax=700M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+echo "==> Backup diário (banco e segredos em /var/backups/line por 14 dias; cópia criptografada fora da VPS se /etc/line/backup.env existir)"
 cat > /usr/local/bin/line-backup <<'BACKUP'
-#!/bin/sh
-# Cópia consistente do banco do Line (funciona com o servidor rodando) + segredos.
-set -eu
+#!/bin/bash
+# Backup do Line: cópia consistente do banco (funciona com o servidor rodando) + segredos, conferida
+# com integrity_check. Com /etc/line/backup.env, manda tudo (banco, segredos e anexos) criptografado
+# para um armazenamento S3 fora da VPS (Cloudflare R2, Backblaze B2, ...). Exemplo do arquivo:
+#   BACKUP_S3_PROVIDER=Cloudflare          # ou Backblaze, AWS, Other
+#   BACKUP_S3_ENDPOINT=https://<conta>.r2.cloudflarestorage.com
+#   BACKUP_S3_BUCKET=line-backup
+#   BACKUP_S3_ACCESS_KEY=...
+#   BACKUP_S3_SECRET_KEY=...
+#   BACKUP_PASSPHRASE=<senha longa; sem ela não dá para abrir o backup, guarde fora da VPS>
+#   BACKUP_KEEP_DAYS=30                    # opcional
+# O resultado de cada rodada fica em /var/lib/line/backup-status.json (aparece no painel admin).
+set -uo pipefail
 DIR=/var/backups/line
+DATA=/var/lib/line
+STATUS="$DATA/backup-status.json"
 STAMP=$(date +%Y%m%d-%H%M)
+STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+OFFSITE=none
+fail() {
+  local msg=${1//\"/\'}
+  printf '{"at":"%s","ok":false,"offsite":"%s","error":"%s"}\n' "$STARTED" "$OFFSITE" "$msg" > "$STATUS"
+  chmod 644 "$STATUS"
+  echo "line-backup: $1" >&2
+  exit 1
+}
 install -d -m 700 "$DIR"
-sqlite3 /var/lib/line/line.db ".backup '$DIR/line-$STAMP.db'"
-gzip -f "$DIR/line-$STAMP.db"
+DB="$DIR/line-$STAMP.db"
+sqlite3 "$DATA/line.db" ".backup '$DB'" || fail "não consegui copiar o banco"
+CHECK=$(sqlite3 "$DB" "PRAGMA integrity_check;" 2>&1 | head -1)
+[ "$CHECK" = "ok" ] || fail "cópia do banco com defeito: $CHECK"
+gzip -f "$DB" || fail "não consegui compactar o banco"
 tar -czf "$DIR/segredos-$STAMP.tar.gz" -C / var/lib/line/jwt-secret etc/line 2>/dev/null || true
 chmod 600 "$DIR"/*
 find "$DIR" -name 'line-*.db.gz' -mtime +14 -delete
 find "$DIR" -name 'segredos-*.tar.gz' -mtime +14 -delete
+SIZE=$(stat -c %s "$DB.gz")
+
+if [ -f /etc/line/backup.env ]; then
+  # shellcheck disable=SC1091
+  . /etc/line/backup.env
+  OFFSITE=failed
+  [ -n "${BACKUP_S3_BUCKET:-}" ] && [ -n "${BACKUP_S3_ACCESS_KEY:-}" ] && [ -n "${BACKUP_S3_SECRET_KEY:-}" ] && [ -n "${BACKUP_PASSPHRASE:-}" ] \
+    || fail "backup.env incompleto (bucket, chaves e BACKUP_PASSPHRASE são obrigatórios)"
+  KEEP=${BACKUP_KEEP_DAYS:-30}
+  export RCLONE_CONFIG_LINES3_TYPE=s3
+  export RCLONE_CONFIG_LINES3_PROVIDER=${BACKUP_S3_PROVIDER:-Other}
+  export RCLONE_CONFIG_LINES3_ENDPOINT=${BACKUP_S3_ENDPOINT:-}
+  export RCLONE_CONFIG_LINES3_ACCESS_KEY_ID=$BACKUP_S3_ACCESS_KEY
+  export RCLONE_CONFIG_LINES3_SECRET_ACCESS_KEY=$BACKUP_S3_SECRET_KEY
+  export RCLONE_CONFIG_LINES3_NO_CHECK_BUCKET=true
+  # Tudo criptografado (conteúdo e nomes) antes de sair da VPS.
+  export RCLONE_CONFIG_LINECRYPT_TYPE=crypt
+  export RCLONE_CONFIG_LINECRYPT_REMOTE="lines3:$BACKUP_S3_BUCKET/line"
+  RCLONE_CONFIG_LINECRYPT_PASSWORD=$(rclone obscure "$BACKUP_PASSPHRASE")
+  export RCLONE_CONFIG_LINECRYPT_PASSWORD
+  RC="rclone --config /dev/null -q --retries 3"
+  $RC copy "$DB.gz" linecrypt:banco/ || fail "não consegui enviar o banco para fora da VPS"
+  $RC copy "$DIR/segredos-$STAMP.tar.gz" linecrypt:segredos/ || fail "não consegui enviar os segredos para fora da VPS"
+  # Anexos: só o que mudou vai. O que foi apagado no Line vai para anexos-apagados e some na limpeza
+  # (pela data do arquivo, então anexo antigo apagado some já na rodada seguinte).
+  if [ -d "$DATA/uploads" ]; then
+    $RC sync "$DATA/uploads" linecrypt:anexos --backup-dir "linecrypt:anexos-apagados/$STAMP" \
+      || fail "não consegui enviar os anexos para fora da VPS"
+  fi
+  $RC delete --min-age "${KEEP}d" linecrypt:banco/ || true
+  $RC delete --min-age "${KEEP}d" linecrypt:segredos/ || true
+  $RC delete --min-age "${KEEP}d" linecrypt:anexos-apagados/ --rmdirs || true
+  OFFSITE=ok
+fi
+printf '{"at":"%s","ok":true,"offsite":"%s","bytes":%s}\n' "$STARTED" "$OFFSITE" "$SIZE" > "$STATUS"
+chmod 644 "$STATUS"
 BACKUP
 chmod 755 /usr/local/bin/line-backup
 cat > /etc/systemd/system/line-backup.service <<'UNIT'
@@ -365,7 +490,8 @@ fi
 systemctl daemon-reload
 systemctl enable --now line-backup.timer >/dev/null
 systemctl enable --now line.service
-systemctl restart line.service coturn caddy
+systemctl enable line-livekit.service >/dev/null
+systemctl restart line.service line-livekit.service coturn caddy
 systemctl enable coturn caddy >/dev/null
 systemctl daemon-reload
 systemctl enable --now line-turn-cert.timer >/dev/null

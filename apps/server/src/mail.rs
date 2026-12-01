@@ -125,6 +125,40 @@ impl Mailer {
     }
 }
 
+impl Mailer {
+    /// Email com o link de confirmação do endereço. Erros só vão para o log.
+    pub async fn send_email_verify(&self, to: &str, name: &str, link: &str) {
+        let Ok(to_box) = to.parse::<Mailbox>() else {
+            return;
+        };
+        let text = format!(
+            "Oi, {name}!\n\nPara confirmar que este email é seu e manter sua conta do Line protegida, abra o link abaixo.\n             Ele vale por 3 dias e só funciona uma vez.\n\n{link}\n\nSe você não criou uma conta no Line, é só ignorar este email.\n"
+        );
+        let html = format!(
+            r#"<div style="font-family:system-ui,sans-serif;background:#0f0f12;color:#e6e6ea;padding:32px">
+<div style="max-width:440px;margin:0 auto;background:#18181c;border:1px solid #2a2a31;border-radius:16px;padding:28px">
+<h2 style="margin:0 0 12px;color:#fff">Confirme seu email</h2>
+<p>Oi, {name}! Para confirmar que este email é seu e manter sua conta do Line protegida, clique no botão abaixo.</p>
+<p style="text-align:center;margin:28px 0"><a href="{link}" style="background:#5e3ed2;color:#fff;text-decoration:none;padding:12px 22px;border-radius:10px;font-weight:600">Confirmar email</a></p>
+<p style="color:#9a9aa5;font-size:13px">O link vale por 3 dias e só funciona uma vez. Se você não criou uma conta no Line, é só ignorar este email.</p>
+</div></div>"#,
+            name = html_escape(name),
+        );
+        let msg = Message::builder()
+            .from(self.from.clone())
+            .to(to_box)
+            .subject("Confirme seu email no Line")
+            .multipart(MultiPart::alternative_plain_html(text, html));
+        let msg = match msg {
+            Ok(m) => m,
+            Err(err) => return tracing::warn!("email de confirmação inválido: {err}"),
+        };
+        if let Err(err) = self.transport.send(msg).await {
+            tracing::warn!("falha ao enviar email de confirmação: {err}");
+        }
+    }
+}
+
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")

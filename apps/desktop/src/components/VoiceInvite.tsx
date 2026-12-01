@@ -397,11 +397,12 @@ export function VoiceStatusLine({ channelId }: { channelId: string }) {
   const canSet = useLine((s) => hasPerm(channelPermsOf(s, channelId, s.me?.id), Perm.SetVoiceStatus));
   const inChannel = inVoice && canSet;
   const playing = useNowPlaying(channelId);
+  const where = useLine((s) => (s.channels[channelId]?.serverId ? "do canal" : "da chamada"));
   // Ninguém definiu um status e o agente está tocando: mostra a música (formato do agente).
   const status = own || playing;
   if (!status && !inChannel) return null;
   const open = () => actions.openModal({ kind: "voice-status", channelId });
-  return <VoiceStatusButton status={status} inChannel={inChannel} onOpen={open} />;
+  return <VoiceStatusButton status={status} inChannel={inChannel} onOpen={open} where={where} />;
 }
 
 /** Velocidade do letreiro (px por segundo) e de quanto em quanto tempo ele dá outra volta. */
@@ -418,10 +419,13 @@ function VoiceStatusButton({
   status,
   inChannel,
   onOpen,
+  where,
 }: {
   status: string;
   inChannel: boolean;
   onOpen: () => void;
+  /** "do canal" ou "da chamada" (no privado). */
+  where: string;
 }) {
   const noAnim = useLiteOpts().anim;
   const textRef = useRef<HTMLSpanElement>(null);
@@ -478,7 +482,7 @@ function VoiceStatusButton({
 
   const tip = !status
     ? inChannel
-      ? "Definir um status do canal"
+      ? `Definir um status ${where}`
       : undefined
     : cut
       ? status
@@ -502,7 +506,7 @@ function VoiceStatusButton({
         </span>
       ) : (
         <span ref={textRef} className={cx("truncate", status && "min-w-0 flex-1 text-soft")}>
-          {status || "Definir um status do canal"}
+          {status || `Definir um status ${where}`}
         </span>
       )}
       {/* Com status definido, o lápis some: editar continua no clique no texto. */}
@@ -550,7 +554,11 @@ export function VoiceStatusModal({
   return (
     <Modal
       title="Sobre o que é a conversa?"
-      subtitle="Conte pra galera o que está rolando no canal de voz. O status some quando todo mundo sair."
+      subtitle={
+        channel.serverId
+          ? "Conte pra galera o que está rolando no canal de voz. O status some quando todo mundo sair."
+          : "Conte o que está rolando na chamada. O status some quando todo mundo sair."
+      }
       onClose={onClose}
       footer={
         <>

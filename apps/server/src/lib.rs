@@ -26,6 +26,7 @@ pub mod patch_notes;
 pub mod profile;
 pub mod routes;
 pub mod saved;
+pub mod sfu;
 pub mod store;
 pub mod today;
 pub mod validate;
@@ -66,6 +67,8 @@ pub struct App {
     pub embeds: embeds::EmbedCache,
     /// Email da recuperação de senha (SMTP_*). Sem ele, "Esqueci minha senha" fica indisponível.
     pub mailer: Option<mail::Mailer>,
+    /// Servidor de mídia para transmissões grandes; None = só P2P.
+    pub sfu: Option<sfu::Sfu>,
     /// Pedidos de recuperação de senha por IP.
     pub resets: captcha::SignupLimiter,
     /// Tentativas de código de confirmação por email (por usuário).
@@ -311,6 +314,7 @@ pub fn build(
         giphy: gifs::Giphy::from_env(),
         embeds: embeds::EmbedCache::default(),
         mailer: mail::Mailer::from_env(),
+        sfu: sfu::Sfu::from_env(),
         resets: captcha::SignupLimiter::with(5, std::time::Duration::from_secs(60 * 60)),
         code_tries: captcha::SignupLimiter::with(5, std::time::Duration::from_secs(15 * 60)),
         login_fails_ip: captcha::SignupLimiter::with(30, std::time::Duration::from_secs(15 * 60)),

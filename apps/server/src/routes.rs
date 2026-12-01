@@ -68,6 +68,7 @@ pub fn router(app: Arc<App>, socket_layer: SocketIoLayer) -> Router {
         .route("/auth/forgot", post(forgot_password))
         .route("/auth/reset", post(reset_password))
         .route("/auth/reset/info", get(reset_info))
+        .route("/auth/verify-email", post(verify_email))
         .route("/auth/google/start", get(google_start))
         .route("/auth/google/callback", get(google_callback))
         .route("/auth/google/finish", post(google_finish))
@@ -79,6 +80,7 @@ pub fn router(app: Arc<App>, socket_layer: SocketIoLayer) -> Router {
         .route("/users/@me/password", post(change_password))
         .route("/users/@me/code", post(send_email_code))
         .route("/users/@me/password/link", post(send_reset_link))
+        .route("/users/@me/email/verify", post(resend_email_verification))
         .route("/users/@me/games", get(my_games).patch(update_my_game))
         .route(
             "/users/@me/activity-settings",
@@ -179,6 +181,7 @@ pub fn router(app: Arc<App>, socket_layer: SocketIoLayer) -> Router {
             put(add_attachment_reaction).delete(remove_attachment_reaction),
         )
         .route("/voice/ice", get(ice_servers))
+        .route("/voice/sfu", get(sfu_token))
         .route("/soundboard", get(list_my_sounds))
         .route("/servers/{id}/sounds", post(create_sound))
         .route(
@@ -412,12 +415,17 @@ async fn register(State(app): S, headers: HeaderMap, b: Bytes) -> Res {
         if input.email.as_deref().is_some_and(|e| q.email_in_use(e)) {
             return Err(conflict("Esse email já tem uma conta"));
         }
-        q.create_user(
+        let user = q.create_user(
             &input.username,
             input.email.as_deref(),
             input.display_name.as_deref().unwrap_or(&input.username),
             &hash,
-        )
+        );
+        // Conta com email: manda o link para confirmar que o endereço é da pessoa.
+        if let Some(email) = &user.email {
+            issue_email_verification(&app, &q, &user.public.id, email, &user.public.display_name);
+        }
+        user
     };
     created(AuthResponse {
         token: app.tokens.sign(&user.public.id),
@@ -823,6 +831,74 @@ async fn reset_password(State(app): S, b: Bytes) -> Res {
     ok(json!({ "username": username }))
 }
 
+/// Validade do link de confirmação de email.
+const VERIFY_HOURS: i64 = 72;
+
+/// Cria o link de confirmação do email e manda em segundo plano. Recebe o `q` já aberto
+/// (não pega o lock de novo). Sem email configurado no servidor, não faz nada.
+fn issue_email_verification(app: &Arc<App>, q: &crate::store::Q, user_id: &str, email: &str, name: &str) {
+    use base64::Engine;
+    use rand::RngCore;
+    if app.mailer.is_none() {
+        return;
+    }
+    let mut bytes = [0u8; 32];
+    rand::rng().fill_bytes(&mut bytes);
+    let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    q.create_email_verification(user_id, email, &reset_token_hash(&token), VERIFY_HOURS);
+    let app = app.clone();
+    let (email, name) = (email.to_string(), name.to_string());
+    tokio::spawn(async move {
+        if let Some(mailer) = &app.mailer {
+            let link = format!("{}/?verify={token}", mailer.app_url);
+            mailer.send_email_verify(&email, &name, &link).await;
+        }
+    });
+}
+
+/// "Reenviar confirmação": manda de novo o link para o email da conta (no máximo 1 por minuto).
+async fn resend_email_verification(State(app): S, Me(me): Me) -> Res {
+    if app.mailer.is_none() {
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "EMAIL_DISABLED",
+            "O envio de email ainda não está disponível.",
+        ));
+    }
+    let q = app.store.q();
+    let user = q
+        .self_user(&me)
+        .ok_or_else(|| validation("Conta não encontrada"))?;
+    let Some(email) = user.email.clone().filter(|e| !e.is_empty()) else {
+        return Err(validation("Sua conta não tem email cadastrado."));
+    };
+    if user.email_verified {
+        return ok(json!({ "email": email, "verified": true }));
+    }
+    if q.email_verification_recent(&me, 60) {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "RATE_LIMITED",
+            "Espere um minuto para pedir outro email.",
+        ));
+    }
+    issue_email_verification(&app, &q, &me, &email, &user.public.display_name);
+    ok(json!({ "email": email, "verified": false }))
+}
+
+/// Link do email de confirmação: marca o endereço como confirmado (não precisa estar logado).
+async fn verify_email(State(app): S, b: Bytes) -> Res {
+    let input = body::<validate::VerifyEmail>(&b)?.check()?;
+    let q = app.store.q();
+    let (user_id, email) = q
+        .consume_email_verification(&reset_token_hash(&input.token))
+        .ok_or_else(|| validation("Esse link expirou ou já foi usado. Peça um novo nas configurações da sua conta."))?;
+    if let Some(user) = q.self_user(&user_id) {
+        app.to_user(&user_id, "self:update", &user);
+    }
+    ok(json!({ "email": email }))
+}
+
 // ---------- usuários ----------
 
 // ---------- atividade de jogos ----------
@@ -1098,6 +1174,13 @@ async fn update_account(State(app): S, Me(me): Me, b: Bytes) -> Res {
     let user = q
         .self_user(&me)
         .ok_or_else(|| validation("Conta não encontrada"))?;
+    // Email novo (ainda não confirmado): manda o link para o endereço novo.
+    if input.email.is_some()
+        && !user.email_verified
+        && let Some(email) = &user.email
+    {
+        issue_email_verification(&app, &q, &me, email, &user.public.display_name);
+    }
     app.to_user(&me, "self:update", &user);
     if let Some(public) = q.public_user(&me) {
         app.user_updated(&q, &public);
@@ -3728,6 +3811,32 @@ async fn ice_servers(State(app): S, Me(me): Me) -> Res {
         list.push(json!({ "urls": turn.urls, "username": username, "credential": credential }));
     }
     ok(json!({ "iceServers": list }))
+}
+
+/// Acesso ao servidor de mídia da chamada em que estou agora (a sala é o canal de voz).
+async fn sfu_token(State(app): S, Me(me): Me) -> Res {
+    let Some(sfu) = &app.sfu else {
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SFU_DISABLED",
+            "O servidor de mídia não está ligado.",
+        ));
+    };
+    let q = app.store.q();
+    let channel_id = crate::store::lock(&app.voice)
+        .get(&me)
+        .map(|v| v.state.channel_id.clone())
+        .ok_or_else(|| validation("Você não está em uma chamada."))?;
+    let can_stream = crate::perms::has(q.channel_permissions(&me, &channel_id), crate::perms::STREAM);
+    let name = q
+        .user_row(&me)
+        .map(|u| u.display_name)
+        .unwrap_or_default();
+    ok(json!({
+        "url": sfu.url,
+        "room": channel_id,
+        "token": sfu.token(&me, &name, &channel_id, can_stream),
+    }))
 }
 
 // ----- painel de efeitos sonoros -----

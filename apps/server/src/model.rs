@@ -67,6 +67,8 @@ pub struct SelfUser {
     pub email: Option<String>,
     /// false em conta criada pelo Google que ainda não definiu senha.
     pub has_password: bool,
+    /// O email da conta foi confirmado (link do email, código ou Google).
+    pub email_verified: bool,
     /// Data de nascimento (AAAA-MM-DD), só para a própria pessoa.
     pub birth_date: Option<String>,
     /// Mídias +18 aparecem atrás de um aviso até clicar.

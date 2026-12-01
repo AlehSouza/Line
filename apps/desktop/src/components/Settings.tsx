@@ -389,6 +389,36 @@ function maskEmail(email: string) {
   return `${'*'.repeat(Math.max(4, user?.length ?? 0))}@${host ?? ''}`;
 }
 
+/** Email ainda não confirmado: aviso e botão para mandar o link de novo. */
+function EmailUnverified() {
+  const [state, setState] = useState<'idle' | 'sending' | 'sent'>('idle');
+  return (
+    <span className="mt-1 block text-xs">
+      <span className="text-danger">Não confirmado.</span>{' '}
+      {state === 'sent' ? (
+        <span className="text-muted">Link enviado, confira sua caixa de entrada.</span>
+      ) : (
+        <button
+          disabled={state === 'sending'}
+          onClick={async () => {
+            setState('sending');
+            try {
+              await api.resendEmailVerification();
+              setState('sent');
+            } catch (e) {
+              setState('idle');
+              showError(e);
+            }
+          }}
+          className="text-accent hover:underline disabled:opacity-60"
+        >
+          {state === 'sending' ? 'Enviando…' : 'Enviar link de confirmação'}
+        </button>
+      )}
+    </span>
+  );
+}
+
 function AccountSection() {
   const me = useLine((s) => s.me)!;
   const [showEmail, setShowEmail] = useState(false);
@@ -410,6 +440,7 @@ function AccountSection() {
                 <button onClick={() => setShowEmail((v) => !v)} className="text-accent hover:underline">
                   {showEmail ? 'Esconder' : 'Mostrar'}
                 </button>
+                {me.emailVerified === false && <EmailUnverified />}
               </>
             ) : (
               <span className="text-muted">Nenhum email</span>

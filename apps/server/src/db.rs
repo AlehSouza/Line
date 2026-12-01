@@ -592,6 +592,18 @@ const MIGRATIONS: &[&str] = &[
     r#"
   ALTER TABLE users ADD COLUMN bot_audio TEXT;
 "#,
+    // Confirmação de email: link mandado para o endereço; só o SHA-256 do token fica no banco.
+    r#"
+  CREATE TABLE IF NOT EXISTS email_verifications (
+    token_hash TEXT PRIMARY KEY,
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    email      TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    used_at    TEXT
+  );
+  CREATE INDEX IF NOT EXISTS email_verifications_user ON email_verifications(user_id, created_at);
+"#,
 ];
 
 pub fn open_database(file: &str) -> rusqlite::Result<Connection> {

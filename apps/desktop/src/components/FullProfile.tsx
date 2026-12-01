@@ -9,6 +9,7 @@ import { setIgnored, useIgnored } from '@/lib/ignored';
 import { StyledName } from '@/lib/nameStyle';
 import { placeAround, placeBeside, useFloating } from '@/lib/floating';
 import { inviteLink } from '@/lib/invite';
+import { useHoverSubmenu } from '@/lib/hoverMenu';
 import { actions, useServerLook, displayNameIn, useLine, useMemberColor } from '@/lib/store';
 import { ago, formatPlayed, GameArt, since } from './Activity';
 import { confirmDialog, showError, toast } from './Dialogs';
@@ -570,7 +571,7 @@ export function MoreMenu({
   beside?: boolean;
 }) {
   const box = useRef<HTMLDivElement>(null);
-  const [invite, setInvite] = useState(false);
+  const { open: invite, setOpen: setInvite, onMouseEnter: inviteEnter, onMouseLeave: inviteLeave } = useHoverSubmenu();
   const servers = useLine(useShallow((s) => s.serverOrder.map((id) => s.servers[id]).filter((sv): sv is Server => !!sv && !sv.suspended)));
 
   // O menu flutua solto na tela (portal), preso ao botão "⋯" (o elemento pai do marcador):
@@ -627,12 +628,14 @@ export function MoreMenu({
         Compartilhar perfil
       </Item>
       {!blocked && servers.length > 0 && (
-        <div className="relative" onMouseEnter={() => setInvite(true)} onMouseLeave={() => setInvite(false)}>
+        <div className="relative" onMouseEnter={inviteEnter} onMouseLeave={inviteLeave}>
           <Item onClick={() => setInvite((v) => !v)} right={<Icons.ChevronRight size={15} />}>
             Convidar para o servidor
           </Item>
           {invite && (
-            <div className={cx('absolute top-0 z-30 max-h-80 w-56 overflow-y-auto rounded-xl border border-edge bg-rail p-1.5 shadow-2xl', subRight ? 'left-full ml-1' : 'right-full mr-1')}>
+            // O padding (em vez de margem) faz a ponte entre o item e a lista: o mouse passa sem fechar.
+            <div className={cx('absolute -top-1.5 z-30 w-56', subRight ? 'left-full pl-2' : 'right-full pr-2')}>
+            <div className="max-h-80 overflow-y-auto rounded-xl border border-edge bg-rail p-1.5 shadow-2xl">
               {servers.map((sv) => (
                 <Item key={sv.id} onClick={act(() => sendInvite(sv))}>
                   <span className="flex min-w-0 items-center gap-2">
@@ -641,6 +644,7 @@ export function MoreMenu({
                   </span>
                 </Item>
               ))}
+            </div>
             </div>
           )}
         </div>
