@@ -80,6 +80,7 @@ jobs:
           name: Line-microsoft-store
           path: target/release/bundle/msix/*.msix
           if-no-files-found: error
+          retention-days: 1
       - uses: actions/upload-artifact@v4
         with:
           name: Line-instalador-windows
@@ -87,6 +88,7 @@ jobs:
             target/release/bundle/nsis/*.exe
             target/release/bundle/nsis/*.exe.sig
           if-no-files-found: error
+          retention-days: 1
 
   linux:
     name: App Linux (Tauri) .deb, .rpm e AppImage
@@ -130,12 +132,14 @@ jobs:
             target/release/bundle/appimage/*.AppImage
             target/release/bundle/appimage/*.AppImage.sig
           if-no-files-found: error
+          retention-days: 1
       # A interface web (useline.tech/app) é o mesmo build que vai dentro do app desktop.
       - uses: actions/upload-artifact@v4
         with:
           name: Line-web
           path: apps/desktop/out
           if-no-files-found: error
+          retention-days: 1
 
   macos:
     name: App macOS (Tauri, universal)
@@ -168,6 +172,7 @@ jobs:
             target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz
             target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
           if-no-files-found: error
+          retention-days: 1
 
   release:
     name: Publicar download
