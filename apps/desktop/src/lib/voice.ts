@@ -8,7 +8,7 @@ import { api } from './api';
 import { detectGame, hasGameDetection, hasNativeScreen, startNativeScreen } from './nativeScreen';
 import { hasPerm, Perm } from '@line/shared';
 import { actions, channelPermsOf, displayNameIn, useLine } from './store';
-import { isSfuStream, leaveSfu, setSfuHooks, SFU_PREFIX, sfuPublishScreen, sfuRefresh, sfuReplaceScreen, sfuRetuneScreen, sfuUnpublishScreen, sfuWatch } from './sfu';
+import { isSfuStream, leaveSfu, setSfuHooks, SFU_PREFIX, sfuPrewarm, sfuPublishScreen, sfuRefresh, sfuReplaceScreen, sfuRetuneScreen, sfuUnpublishScreen, sfuWatch } from './sfu';
 import { toast } from '@/components/Dialogs';
 import { playSfx, sfxLoop, startSfxLoop, stopSfxLoop } from './sfx';
 import { needsNsfwGate } from './nsfwGate';
@@ -469,6 +469,8 @@ const getV = useVoice.getState;
  * servidor (sfu.ts) em vez de uma cópia por pessoa que assiste. Voz e câmera seguem pela malha P2P.
  */
 const SFU_MIN_OTHERS = 2;
+/** Quanto a entrada no servidor de mídia pode atrasar o começo da transmissão antes de ir por P2P. */
+const SFU_PUBLISH_TIMEOUT_MS = 4000;
 let screenViaSfu = false;
 /** Id anunciado da minha tela: com o prefixo, quem assiste sabe que ela vem pelo servidor de mídia. */
 const screenAnnounceId = (screen: MediaStream | null) => (screen ? (screenViaSfu ? SFU_PREFIX + screen.id : screen.id) : null);
@@ -662,7 +664,11 @@ export function bindVoiceSocket(s: LineSocket, userId: string) {
       return { states };
     });
     const nextScreen = getV().states[uid]?.screenStreamId;
-    if (uid !== myId && prevScreen !== nextScreen && (isSfuStream(prevScreen) || isSfuStream(nextScreen))) sfuRefresh(uid);
+    if (uid !== myId && prevScreen !== nextScreen && (isSfuStream(prevScreen) || isSfuStream(nextScreen))) {
+      const here = getV().channelId;
+      if (here && isSfuStream(nextScreen) && getV().states[uid]?.channelId === here) sfuPrewarm(here);
+      sfuRefresh(uid);
+    }
     stopDeadRing();
     if (uid === myId) {
       onMyStageChange(prevState, state ?? undefined);
@@ -1894,14 +1900,31 @@ export async function toggleScreen(source?: { id: string; audio: boolean }): Pro
     // Chamada com 3+ pessoas: a tela vai pelo servidor de mídia (se ele estiver no ar).
     const here = getV().channelId as string;
     const { resolution, fps } = getV().screenQuality;
-    screenViaSfu =
-      othersIn(here) >= SFU_MIN_OTHERS &&
-      (await sfuPublishScreen(here, stream, {
+    // O servidor de mídia lento ou fora do ar não pode segurar o começo da transmissão: passou do
+    // limite, vai pela malha P2P (e larga a publicação se ela terminar depois).
+    screenViaSfu = false;
+    if (othersIn(here) >= SFU_MIN_OTHERS) {
+      let late = false;
+      const publish = sfuPublishScreen(here, stream, {
         maxBitrate: capKbps(resolution, fps) * 1000,
         maxFramerate: encoderFps(fps),
         codec: sfuCodec(resolution, fps),
         fps,
-      }));
+        scaleDown: downscale(resolution),
+      }).then((ok) => {
+        if (ok && late) void sfuUnpublishScreen();
+        return ok;
+      });
+      screenViaSfu = await Promise.race([
+        publish,
+        new Promise<boolean>((res) =>
+          setTimeout(() => {
+            late = true;
+            res(false);
+          }, SFU_PUBLISH_TIMEOUT_MS),
+        ),
+      ]);
+    }
     // Parou ou saiu da chamada enquanto entrava no servidor de mídia.
     if (gen !== screenGen || getV().channelId !== here) {
       if (screenViaSfu) void sfuUnpublishScreen();
@@ -1939,7 +1962,7 @@ function retuneScreen() {
   const video = screen.getVideoTracks()[0];
   const { resolution, fps } = getV().screenQuality;
   if (video) video.contentHint = fps >= 60 ? 'motion' : 'detail';
-  if (screenViaSfu) void sfuRetuneScreen(capKbps(resolution, fps) * 1000, encoderFps(fps));
+  if (screenViaSfu) void sfuRetuneScreen(capKbps(resolution, fps) * 1000, encoderFps(fps), downscale(resolution));
   for (const [id, { pc }] of peers) {
     if (!watchers.has(id)) continue;
     for (const sender of pc.getSenders()) if (video && sender.track === video) void retuneScreenSender(sender, resolution, fps);
@@ -2111,7 +2134,7 @@ function applySwitch(screen: MediaStream, opened: Awaited<ReturnType<typeof open
     if (newAudio && !hadAudio) pc.addTrack(newAudio, screen);
   }
   if (screenViaSfu) {
-    void sfuReplaceScreen(screen).then(() => sfuRetuneScreen(capKbps(resolution, fps) * 1000, encoderFps(fps)));
+    void sfuReplaceScreen(screen).then(() => sfuRetuneScreen(capKbps(resolution, fps) * 1000, encoderFps(fps), downscale(resolution)));
   }
   for (const t of oldTracks) t.stop();
   nativeStop = opened.stop;

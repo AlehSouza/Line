@@ -162,6 +162,11 @@ export const PATCH_NOTES: PatchNote[] = [
         text: 'Assistindo à tela de alguém, o aviso de carregando podia ficar aparecendo e sumindo por cima da imagem. Agora a transmissão fica firme na tela enquanto você assiste.',
       },
       {
+        icon: 'zap',
+        title: 'Transmissão começa rápido e com imagem nítida',
+        text: 'Em chamadas com mais gente, a transmissão podia demorar para começar e chegar borrada para quem tem monitor grande. Agora ela começa na hora e chega na qualidade que você escolheu.',
+      },
+      {
         icon: 'wrench',
         title: 'O Line volta a abrir depois de entrar',
         text: 'Na atualização de hoje, o app podia travar logo depois do login e mostrar uma tela de erro no lugar das suas conversas. Isso foi corrigido.',

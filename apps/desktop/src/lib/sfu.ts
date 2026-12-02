@@ -174,6 +174,8 @@ export interface SfuScreenOptions {
   maxFramerate: number;
   codec: 'h264' | 'vp9' | 'av1';
   fps: number;
+  /** Captura no tamanho real da fonte (ex.: monitor 1440p/4K): reduz no envio até a resolução escolhida. */
+  scaleDown: number;
 }
 
 /** Publica a minha tela na sala. false = não deu (fica pela malha P2P). */
@@ -194,6 +196,7 @@ export async function sfuPublishScreen(channelId: string, stream: MediaStream, o
       screenShareEncoding: { maxBitrate: o.maxBitrate, maxFramerate: o.maxFramerate, priority: 'high' },
       degradationPreference: 'maintain-resolution',
     });
+    await sfuRetuneScreen(o.maxBitrate, o.maxFramerate, o.scaleDown);
     await publishAudio(r, stream);
     return true;
   } catch (err) {
@@ -237,7 +240,7 @@ export async function sfuReplaceScreen(stream: MediaStream) {
 }
 
 /** Ajusta taxa e fps da tela publicada (troca só de qualidade). */
-export async function sfuRetuneScreen(maxBitrate: number, maxFramerate: number) {
+export async function sfuRetuneScreen(maxBitrate: number, maxFramerate: number, scaleDown?: number) {
   const sender = myVideo?.track?.sender;
   if (!sender) return;
   try {
@@ -246,6 +249,9 @@ export async function sfuRetuneScreen(maxBitrate: number, maxFramerate: number) 
     if (!enc) return;
     enc.maxBitrate = maxBitrate;
     enc.maxFramerate = maxFramerate;
+    // Sem isto a tela ia pelo servidor de mídia no tamanho do monitor (1440p, 4K) com a taxa de 1080p:
+    // imagem borrada e codificador sobrecarregado. A malha P2P já reduzia; aqui não.
+    if (scaleDown) enc.scaleResolutionDownBy = scaleDown;
     await sender.setParameters(params);
   } catch {
     // fica com os parâmetros de antes
@@ -276,6 +282,14 @@ export async function sfuWatch(channelId: string, userId: string) {
   const p = r.remoteParticipants.get(userId);
   if (p) syncParticipant(p);
   else if (!want) drop(userId);
+}
+
+/**
+ * Alguém da minha chamada começou a transmitir pelo servidor de mídia: já entra na sala (sem assinar
+ * nada), para o "Assistir" não ter que esperar a conexão inteira.
+ */
+export function sfuPrewarm(channelId: string) {
+  void ensureRoom(channelId);
 }
 
 /** Mudou a tela anunciada por alguém (começou, trocou ou parou): reconfere as assinaturas. */
