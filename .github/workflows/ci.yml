@@ -227,7 +227,8 @@ jobs:
   release:
     name: Publicar download
     # Só na branch principal: cada push vira uma release com os dois instaladores.
-    if: github.event_name != 'pull_request'
+    # O macOS é opcional: se ele falhar, Windows e Linux saem do mesmo jeito.
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.server.result == 'success' && needs.windows.result == 'success' && needs.linux.result == 'success' }}
     needs: [server, windows, linux, macos]
     runs-on: ubuntu-latest
     steps:
@@ -263,7 +264,8 @@ jobs:
 
   updates:
     name: Publicar atualização do app (VPS)
-    if: github.event_name != 'pull_request'
+    # O macOS é opcional: se ele falhar, a atualização do Windows/Linux e o app web saem do mesmo jeito.
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.server.result == 'success' && needs.windows.result == 'success' && needs.linux.result == 'success' }}
     needs: [server, windows, linux, macos]
     runs-on: ubuntu-latest
     steps:
@@ -277,6 +279,7 @@ jobs:
           name: Line-linux
           path: linux
       - uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
           name: Line-macos
           path: mac
@@ -293,6 +296,8 @@ jobs:
             echo "Sem VPS_DEPLOY_KEY ou sem assinatura: pulando a publicação da atualização."
             exit 0
           fi
+          # Sem o build do macOS (falhou), a pasta nem existe: cria vazia para os find não quebrarem.
+          mkdir -p mac
           exe=$(ls win/*.exe | grep -v '\.sig$' | head -n1)
           name=$(basename "$exe")
           version="0.1.${{ github.run_number }}"
@@ -367,8 +372,12 @@ jobs:
           scp -i ~/.ssh/deploy "$deb" "line-deploy@$HOST:/opt/line/updates/latest/Line-linux.deb.$tmp"
           scp -i ~/.ssh/deploy "$rpm" "line-deploy@$HOST:/opt/line/updates/latest/Line-linux.rpm.$tmp"
           scp -i ~/.ssh/deploy "$appimage" "line-deploy@$HOST:/opt/line/updates/latest/Line-linux.AppImage.$tmp"
-          scp -i ~/.ssh/deploy "$dmg" "line-deploy@$HOST:/opt/line/updates/latest/Line-macos.dmg.$tmp"
-          ssh -i ~/.ssh/deploy "line-deploy@$HOST" "cd /opt/line/updates/latest && mv Line-windows-setup.exe.$tmp Line-windows-setup.exe && mv Line-linux.deb.$tmp Line-linux.deb && mv Line-linux.rpm.$tmp Line-linux.rpm && mv Line-linux.AppImage.$tmp Line-linux.AppImage && mv Line-macos.dmg.$tmp Line-macos.dmg"
+          macmv=""
+          if [ -n "$dmg" ]; then
+            scp -i ~/.ssh/deploy "$dmg" "line-deploy@$HOST:/opt/line/updates/latest/Line-macos.dmg.$tmp"
+            macmv=" && mv Line-macos.dmg.$tmp Line-macos.dmg"
+          fi
+          ssh -i ~/.ssh/deploy "line-deploy@$HOST" "cd /opt/line/updates/latest && mv Line-windows-setup.exe.$tmp Line-windows-setup.exe && mv Line-linux.deb.$tmp Line-linux.deb && mv Line-linux.rpm.$tmp Line-linux.rpm && mv Line-linux.AppImage.$tmp Line-linux.AppImage$macmv"
           # Site de apresentação (raiz do useline.tech).
           # Precisa da pasta /opt/line/site criada pelo install.sh; sem ela, só avisa.
           scp -i ~/.ssh/deploy -r apps/site/* "line-deploy@$HOST:/opt/line/site/" \
