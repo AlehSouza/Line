@@ -24,6 +24,7 @@ pub mod saved;
 pub mod scheduled;
 pub mod sounds;
 pub mod emojis;
+pub mod emails;
 pub mod stickers;
 pub mod stats;
 pub use admin::{BAN_FOREVER, NewReport};

@@ -165,3 +165,139 @@ fn html_escape(s: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
 }
+
+/// Erro de um envio: `permanent` = o servidor de email recusou de vez (endereço inválido etc.);
+/// senão é falha de conexão ou limite temporário, que vale tentar de novo mais tarde.
+pub struct SendError {
+    pub permanent: bool,
+    pub message: String,
+}
+
+impl Mailer {
+    /// Remetente como aparece para quem recebe (ex.: "Line <nao-responda@useline.tech>").
+    pub fn from_label(&self) -> String {
+        self.from.to_string()
+    }
+
+    /// Email da central do painel admin, já com o nome da pessoa no lugar de {nome}.
+    pub async fn send_campaign(&self, to: &str, mail: &CampaignMail<'_>) -> Result<(), SendError> {
+        let to_box: Mailbox = to.trim().parse().map_err(|err| SendError {
+            permanent: true,
+            message: format!("endereço inválido: {err}"),
+        })?;
+        let (text, html) = mail.render();
+        let msg = Message::builder()
+            .from(self.from.clone())
+            .to(to_box)
+            .subject(mail.subject.replace("{nome}", mail.name))
+            .multipart(MultiPart::alternative_plain_html(text, html))
+            .map_err(|err| SendError {
+                permanent: true,
+                message: format!("email inválido: {err}"),
+            })?;
+        self.transport.send(msg).await.map(|_| ()).map_err(|err| SendError {
+            permanent: err.is_permanent(),
+            message: err.to_string(),
+        })
+    }
+}
+
+/// Conteúdo de um email da central: texto simples (parágrafos separados por linha em branco),
+/// botão opcional e {nome} trocado pelo nome de quem recebe.
+pub struct CampaignMail<'a> {
+    pub subject: &'a str,
+    pub body: &'a str,
+    pub button_label: &'a str,
+    pub button_url: &'a str,
+    pub name: &'a str,
+}
+
+impl CampaignMail<'_> {
+    /// (texto puro, HTML)
+    pub fn render(&self) -> (String, String) {
+        let body = self.body.replace("\r\n", "\n").replace("{nome}", self.name);
+        let has_button = !self.button_label.trim().is_empty() && !self.button_url.trim().is_empty();
+        let footer = "Você recebeu este email porque tem uma conta no Line (useline.tech).";
+        let mut text = body.trim().to_string();
+        if has_button {
+            text.push_str(&format!("\n\n{}: {}", self.button_label.trim(), self.button_url.trim()));
+        }
+        text.push_str(&format!("\n\n--\n{footer}\n"));
+
+        let paragraphs: String = body
+            .trim()
+            .split("\n\n")
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                let lines: Vec<String> = p.lines().map(linkify).collect();
+                format!(r#"<p style="margin:0 0 14px;line-height:1.55">{}</p>"#, lines.join("<br>"))
+            })
+            .collect();
+        let button = if has_button {
+            format!(
+                r#"<p style="text-align:center;margin:26px 0"><a href="{url}" style="background:#5e3ed2;color:#fff;text-decoration:none;padding:12px 22px;border-radius:10px;font-weight:600;display:inline-block">{label}</a></p>"#,
+                url = html_escape(self.button_url.trim()),
+                label = html_escape(self.button_label.trim()),
+            )
+        } else {
+            String::new()
+        };
+        let html = format!(
+            r#"<div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#0f0f12;color:#e6e6ea;padding:32px">
+<div style="max-width:520px;margin:0 auto;background:#18181c;border:1px solid #2a2a31;border-radius:16px;padding:28px">
+<h2 style="margin:0 0 16px;color:#fff;font-size:20px">{title}</h2>
+{paragraphs}{button}
+<p style="color:#9a9aa5;font-size:12px;margin:22px 0 0;border-top:1px solid #2a2a31;padding-top:14px">{footer}</p>
+</div></div>"#,
+            title = html_escape(&self.subject.replace("{nome}", self.name)),
+        );
+        (text, html)
+    }
+}
+
+/// Escapa a linha e transforma endereços http(s) em links.
+fn linkify(line: &str) -> String {
+    let mut out = String::new();
+    for (i, word) in line.split(' ').enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        if word.starts_with("https://") || word.starts_with("http://") {
+            // Pontuação no fim ("…setup.exe.") fica fora do link.
+            let url = word.trim_end_matches(['.', ',', ';', ':', ')', '!', '?']);
+            let rest = &word[url.len()..];
+            let url_esc = html_escape(url);
+            out.push_str(&format!(
+                r#"<a href="{url_esc}" style="color:#a48cff;word-break:break-all">{url_esc}</a>{}"#,
+                html_escape(rest)
+            ));
+        } else {
+            out.push_str(&html_escape(word));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn campaign_render() {
+        let m = CampaignMail {
+            subject: "Oi {nome}",
+            body: "Olá, {nome}!\n\nBaixe em https://useline.tech/x.exe.\nObrigado <3",
+            button_label: "Abrir",
+            button_url: "https://useline.tech",
+            name: "Ana & Bia",
+        };
+        let (text, html) = m.render();
+        assert!(text.starts_with("Olá, Ana & Bia!"));
+        assert!(text.contains("Abrir: https://useline.tech"));
+        assert!(html.contains("Olá, Ana &amp; Bia!"));
+        assert!(html.contains(r#"<a href="https://useline.tech/x.exe""#));
+        assert!(html.contains("</a>.<br>Obrigado &lt;3"));
+        assert!(html.contains("Oi Ana &amp; Bia"));
+    }
+}

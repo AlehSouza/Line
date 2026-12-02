@@ -57,7 +57,7 @@ fn camel(name: &str) -> String {
 
 impl Q<'_> {
     /// Roda um SELECT e devolve cada linha como objeto JSON (colunas em camelCase).
-    fn rows(&self, sql: &str, p: Vec<Sql>) -> Vec<Value> {
+    pub(super) fn rows(&self, sql: &str, p: Vec<Sql>) -> Vec<Value> {
         let mut st = ok(self.c.prepare(sql));
         let names: Vec<String> = st.column_names().map(camel).collect();
         let mut rows = ok(st.query(params_from_iter(p)));

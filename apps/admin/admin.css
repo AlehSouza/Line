@@ -1822,3 +1822,120 @@ label.check small {
 .official-card {
   margin-bottom: 14px;
 }
+
+/* central de email */
+.mail-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+@media (max-width: 1100px) {
+  .mail-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.mail-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.mail-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.mail-form h3 {
+  margin: 0;
+  align-items: center;
+  gap: 10px;
+}
+.mail-form h3 select {
+  max-width: 60%;
+  font-size: 13px;
+  padding: 6px 9px;
+}
+.mail-form textarea {
+  resize: vertical;
+  min-height: 220px;
+  line-height: 1.5;
+}
+.mail-form .hint {
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 400;
+  color: var(--muted);
+}
+.mail-button-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 10px;
+}
+.mail-count {
+  font-size: 15px;
+}
+.mail-subject {
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  background: var(--rail);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.mail-frame {
+  width: 100%;
+  height: 560px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  background: #0f0f12;
+  display: block;
+}
+.mail-send .send-row {
+  justify-content: flex-end;
+}
+.mail-campaigns {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mail-campaign-head,
+.mail-campaign-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.mail-bar {
+  height: 6px;
+  border-radius: 99px;
+  background: var(--raise);
+  overflow: hidden;
+  margin: 12px 0 10px;
+}
+.mail-bar-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.4s ease;
+}
+.mail-failed {
+  color: var(--danger);
+}
+.mail-failures {
+  margin-top: 10px;
+  border-top: 1px solid var(--edge);
+  padding-top: 8px;
+  max-height: 260px;
+  overflow: auto;
+}
+.mail-failure {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--edge);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.mail-failure:last-child {
+  border-bottom: 0;
+}

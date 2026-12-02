@@ -285,7 +285,7 @@ function route() {
   if (page === 'servers' && id) return serverPage(decodeURIComponent(id));
   if (page === 'metric' && id) return metricPage(id, Number(params.get('days')) || 30);
   if (page === 'users') return users(params.get('tab') || 'all');
-  const pages = { overview, servers, reports: () => reportsPage('reports'), feedback: () => reportsPage('feedback'), blocklist: blocklistPage, official: officialPage, admins, log };
+  const pages = { overview, servers, reports: () => reportsPage('reports'), feedback: () => reportsPage('feedback'), blocklist: blocklistPage, official: officialPage, email: emailPage, admins, log };
   (pages[page] || overview)();
 }
 window.addEventListener('hashchange', route);
@@ -1175,6 +1175,371 @@ async function officialPage() {
   );
 }
 
+// ---------- central de email ----------
+
+const EMAIL_DRAFT_KEY = 'line.admin.emailDraft';
+const EMAIL_SCOPES = [
+  { id: 'all', label: 'Todos os usuários' },
+  { id: 'desktop', label: 'Quem usa o app de computador' },
+  { id: 'active30', label: 'Ativos nos últimos 30 dias' },
+  { id: 'selected', label: 'Escolher pessoas' },
+];
+const EMAIL_TEMPLATES = [
+  {
+    id: 'fix-0584',
+    label: 'Correção do travamento depois do login (0.1.584)',
+    scope: 'desktop',
+    subject: 'O Line travou depois do login? Já está resolvido',
+    body:
+      'Oi, {nome}!\n\n' +
+      'Hoje algumas pessoas que usam o Line no computador deram de cara com uma tela escrita "This page couldn\'t load" logo depois de entrar na conta. O problema veio nas versões 0.1.581 e 0.1.582 do app e já foi corrigido na versão 0.1.584.\n\n' +
+      'Na maioria dos casos você não precisa fazer nada: é só abrir o Line, que ele se atualiza sozinho para a versão nova.\n\n' +
+      'Se o Windows barrar a atualização (com um aviso do Controle Inteligente de Aplicativos ou uma mensagem de "Acesso negado"), baixe o instalador pelo botão abaixo e instale por cima do que você já tem. Sua conta, suas conversas e seus servidores continuam do mesmo jeito.\n\n' +
+      'Desculpa pelo susto, e obrigado por usar o Line!\n' +
+      'Equipe Line',
+    buttonLabel: 'Baixar o Line atualizado',
+    buttonUrl: 'https://useline.tech/updates/latest/Line-windows-setup.exe',
+  },
+];
+const CAMPAIGN_STATUS = { sending: ['Enviando', 'violet'], paused: ['Pausada', 'sun'], done: ['Concluída', 'green'], canceled: ['Cancelada', 'red'] };
+
+function loadEmailDraft() {
+  try {
+    return JSON.parse(localStorage.getItem(EMAIL_DRAFT_KEY) || 'null') || {};
+  } catch {
+    return {};
+  }
+}
+function saveEmailDraft(d) {
+  try {
+    localStorage.setItem(EMAIL_DRAFT_KEY, JSON.stringify(d));
+  } catch {
+    /* sem localStorage */
+  }
+}
+
+function minutesLabel(n, perMinute) {
+  const min = Math.ceil(n / Math.max(1, perMinute));
+  if (min <= 1) return 'cerca de 1 minuto';
+  if (min < 60) return `cerca de ${min} minutos`;
+  const hrs = Math.floor(min / 60);
+  const rest = min % 60;
+  return `cerca de ${hrs} h${rest ? ` ${rest} min` : ''}`;
+}
+
+async function emailPage() {
+  const seq = navSeq;
+  loading();
+  let data;
+  try {
+    data = await api('GET', '/admin/email');
+  } catch {
+    if (alive(seq))
+      render(
+        h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'Central de email'))),
+        h('div', { class: 'notice' }, 'A central de email aparece quando o servidor for atualizado.'),
+      );
+    return;
+  }
+  if (!alive(seq)) return;
+
+  const saved = loadEmailDraft();
+  const draft = {
+    subject: saved.subject || '',
+    body: saved.body || '',
+    buttonLabel: saved.buttonLabel || '',
+    buttonUrl: saved.buttonUrl || '',
+    scope: saved.scope || 'all',
+    verified: !!saved.verified,
+  };
+  const chosen = new Map((saved.people || []).map((p) => [p.id, p]));
+  const payload = () => ({ ...draft, userIds: draft.scope === 'selected' ? [...chosen.keys()] : [] });
+  const persist = () => saveEmailDraft({ ...draft, people: [...chosen.values()] });
+
+  // --- conteúdo ---
+  const subject = h('input', { maxlength: 150, placeholder: 'Ex.: Novidades do Line', value: draft.subject });
+  const body = h('textarea', { rows: 12, maxlength: 10000, placeholder: 'Escreva o email. Linha em branco separa parágrafos.' });
+  body.value = draft.body;
+  const btnLabel = h('input', { maxlength: 40, placeholder: 'Texto do botão (opcional)', value: draft.buttonLabel });
+  const btnUrl = h('input', { maxlength: 500, placeholder: 'https://…', value: draft.buttonUrl });
+  const template = h(
+    'select',
+    {},
+    h('option', { value: '' }, 'Começar de um modelo…'),
+    EMAIL_TEMPLATES.map((t) => h('option', { value: t.id }, t.label)),
+  );
+  template.addEventListener('change', async () => {
+    const t = EMAIL_TEMPLATES.find((x) => x.id === template.value);
+    template.value = '';
+    if (!t) return;
+    if ((subject.value.trim() || body.value.trim()) && !(await ask({ title: 'Usar o modelo?', message: 'O assunto, o texto e o botão que você escreveu serão trocados pelos do modelo.', confirm: 'Usar modelo' }))) return;
+    subject.value = t.subject;
+    body.value = t.body;
+    btnLabel.value = t.buttonLabel || '';
+    btnUrl.value = t.buttonUrl || '';
+    if (t.scope) setScope(t.scope);
+    onEdit();
+  });
+
+  // --- prévia ---
+  const frame = h('iframe', { class: 'mail-frame', sandbox: '', title: 'Prévia do email' });
+  const previewSubject = h('b', {}, '');
+  let previewTimer;
+  let previewSeq = 0;
+  const refreshPreview = () => {
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(async () => {
+      const mine = ++previewSeq;
+      try {
+        const p = await api('POST', '/admin/email/preview', payload());
+        if (mine !== previewSeq || !alive(seq)) return;
+        previewSubject.textContent = p.subject || '(sem assunto)';
+        frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;background:#0f0f12}</style></head><body>${p.html}</body></html>`;
+      } catch {
+        /* tenta de novo na próxima edição */
+      }
+    }, 350);
+  };
+
+  // --- quem recebe ---
+  const scopeBar = h('div', { class: 'tabs' });
+  const verified = h('input', { type: 'checkbox', checked: draft.verified });
+  const countLine = h('div', { class: 'mail-count' }, 'Contando…');
+  const sampleBox = h('div', { class: 'chips' });
+  const chips = h('div', { class: 'chips' });
+  const results = h('div', { class: 'pick-results', hidden: true });
+  const search = h('input', { type: 'search', placeholder: 'Buscar pessoa por nome, @ ou email', autocomplete: 'off' });
+  const picker = h('div', {}, h('label', { class: 'pick' }, 'Pessoas', search, results), chips);
+  const sendBtn = h('button', { class: 'btn primary' }, 'Enviar');
+  const testBtn = h('button', { class: 'btn' }, 'Enviar teste para mim');
+  let count = 0;
+  let audSeq = 0;
+  let audTimer;
+  const refreshAudience = () => {
+    clearTimeout(audTimer);
+    audTimer = setTimeout(async () => {
+      const mine = ++audSeq;
+      try {
+        const a = await api('POST', '/admin/email/audience', payload());
+        if (mine !== audSeq || !alive(seq)) return;
+        count = a.count;
+        countLine.replaceChildren(h('b', {}, num(a.count)), a.count === 1 ? ' pessoa recebe' : ' pessoas recebem', h('span', { class: 'muted' }, a.count ? ` · envio leva ${minutesLabel(a.count, data.perMinute)}` : ''));
+        const more = draft.scope !== 'selected' && a.count > a.sample.length ? [h('span', { class: 'muted small' }, `e mais ${num(a.count - a.sample.length)}`)] : [];
+        sampleBox.replaceChildren(...(draft.scope === 'selected' ? [] : a.sample.map((p) => h('span', { class: 'chip' }, avatar(p.displayName || p.username, p.avatarUrl), p.displayName || p.username))), ...more);
+        sampleBox.hidden = !sampleBox.childElementCount;
+        sendBtn.textContent = a.count ? `Enviar para ${num(a.count)} ${a.count === 1 ? 'pessoa' : 'pessoas'}` : 'Enviar';
+        sendBtn.disabled = !a.count || !data.smtp;
+      } catch (e) {
+        if (mine === audSeq) countLine.textContent = e.message;
+      }
+    }, 250);
+  };
+  const drawChips = () => {
+    chips.replaceChildren(
+      ...(chosen.size
+        ? [...chosen.values()].map((p) => h('span', { class: 'chip' }, avatar(p.displayName || p.username, p.avatarUrl), p.displayName || p.username, h('button', { class: 'chip-x', title: 'Tirar', onclick: () => (chosen.delete(p.id), drawChips(), persist(), refreshAudience()) }, '×')))
+        : [h('span', { class: 'muted small' }, 'Ninguém escolhido ainda.')]),
+    );
+  };
+  function setScope(id) {
+    draft.scope = id;
+    for (const b of scopeBar.children) b.classList.toggle('on', b.dataset.scope === id);
+    picker.hidden = id !== 'selected';
+    persist();
+    refreshAudience();
+  }
+  for (const s of EMAIL_SCOPES) scopeBar.append(h('button', { 'data-scope': s.id, onclick: () => setScope(s.id) }, s.label));
+  verified.addEventListener('change', () => {
+    draft.verified = verified.checked;
+    persist();
+    refreshAudience();
+  });
+  let lookTimer;
+  let lookSeq = 0;
+  search.addEventListener('input', () => {
+    clearTimeout(lookTimer);
+    const term = search.value.trim();
+    if (!term) return (results.hidden = true);
+    lookTimer = setTimeout(async () => {
+      const mine = ++lookSeq;
+      const list = await api('GET', `/admin/users?q=${encodeURIComponent(term)}&filter=all&offset=0`).catch(() => []);
+      if (mine !== lookSeq || !alive(seq)) return;
+      const people = list.filter((p) => !p.official && !p.botServerId && p.email).slice(0, 8);
+      results.replaceChildren(
+        ...(people.length
+          ? people.map((p) =>
+              h(
+                'button',
+                {
+                  class: 'row-btn',
+                  onclick: () => {
+                    chosen.set(p.id, { id: p.id, username: p.username, displayName: p.displayName, avatarUrl: p.avatarUrl });
+                    drawChips();
+                    persist();
+                    refreshAudience();
+                    search.value = '';
+                    results.hidden = true;
+                    search.focus();
+                  },
+                },
+                who(p, p.email),
+                h('span', { class: 'muted small' }, chosen.has(p.id) ? 'já escolhida' : 'escolher'),
+              ),
+            )
+          : [h('div', { class: 'empty small' }, 'Ninguém com email e esse nome.')]),
+      );
+      results.hidden = false;
+    }, 220);
+  });
+
+  function onEdit() {
+    draft.subject = subject.value;
+    draft.body = body.value;
+    draft.buttonLabel = btnLabel.value;
+    draft.buttonUrl = btnUrl.value;
+    persist();
+    refreshPreview();
+  }
+  for (const el of [subject, body, btnLabel, btnUrl]) el.addEventListener('input', onEdit);
+
+  const checkDraft = () => {
+    if (!draft.subject.trim()) return toast('Escreva o assunto.', true), subject.focus(), false;
+    if (!draft.body.trim()) return toast('Escreva o texto do email.', true), body.focus(), false;
+    if (!!draft.buttonLabel.trim() !== !!draft.buttonUrl.trim()) return toast('Para ter botão, preencha o texto e o link dele.', true), false;
+    return true;
+  };
+  testBtn.addEventListener('click', async () => {
+    if (!checkDraft()) return;
+    testBtn.disabled = true;
+    testBtn.textContent = 'Enviando teste…';
+    let res;
+    const okSend = await act(async () => (res = await api('POST', '/admin/email/test', payload())));
+    testBtn.disabled = false;
+    testBtn.textContent = 'Enviar teste para mim';
+    if (okSend) toast(`Teste enviado para ${res.to}. Confira a caixa de entrada (e o spam).`);
+  });
+  sendBtn.addEventListener('click', async () => {
+    if (!checkDraft()) return;
+    if (!count) return toast('Ninguém recebe com esse filtro.', true);
+    const scopeLabel = EMAIL_SCOPES.find((s) => s.id === draft.scope)?.label || '';
+    const v = await ask({
+      title: `Enviar para ${num(count)} ${count === 1 ? 'pessoa' : 'pessoas'}?`,
+      message: `“${draft.subject.trim()}” · ${scopeLabel}${draft.verified ? ' (só email confirmado)' : ''}. O envio leva ${minutesLabel(count, data.perMinute)} e acontece em segundo plano: dá para fechar o painel, pausar ou cancelar. Depois de enviado, não tem como desfazer.`,
+      confirm: 'Enviar agora',
+    });
+    if (!v) return;
+    if (await act(async () => api('POST', '/admin/email/campaigns', payload()), 'Envio começou.')) {
+      try {
+        localStorage.removeItem(EMAIL_DRAFT_KEY);
+      } catch {
+        /* ok */
+      }
+      emailPage();
+    }
+  });
+
+  // --- campanhas ---
+  const list = h('div', { class: 'mail-campaigns' });
+  const drawCampaigns = (campaigns) => {
+    list.replaceChildren(...(campaigns.length ? campaigns.map((c) => campaignCard(c, reloadCampaigns)) : [h('div', { class: 'card' }, h('div', { class: 'empty' }, 'Nenhum email enviado pela central ainda.'))]));
+  };
+  async function reloadCampaigns() {
+    try {
+      const d = await api('GET', '/admin/email');
+      if (!alive(seq)) return;
+      data.sentToday = d.sentToday;
+      drawCampaigns(d.campaigns || []);
+    } catch {
+      /* tenta de novo depois */
+    }
+  }
+  drawCampaigns(data.campaigns || []);
+  if (!pageTimer) pageTimer = setInterval(() => alive(seq) && (data.campaigns || []).length && reloadCampaigns(), 5000);
+
+  render(
+    h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'Central de email'), h('span', { class: 'muted' }, 'Emails para os usuários do Line, enviados aos poucos para não estourar o limite do servidor de email.'))),
+    data.smtp
+      ? null
+      : h('div', { class: 'notice' }, 'O envio de email não está configurado neste servidor (SMTP). Dá para escrever e ver a prévia, mas não enviar.'),
+    h(
+      'div',
+      { class: 'mail-grid' },
+      h(
+        'div',
+        { class: 'mail-col' },
+        h('div', { class: 'card mail-form' }, h('h3', {}, 'Email', template), h('label', {}, 'Assunto', subject), h('label', {}, 'Texto', body, h('small', { class: 'hint' }, 'Linha em branco separa parágrafos, links viram clicáveis e {nome} vira o nome de quem recebe.')), h('div', { class: 'mail-button-row' }, h('label', {}, 'Botão', btnLabel), h('label', {}, 'Link do botão', btnUrl))),
+        h(
+          'div',
+          { class: 'card mail-form' },
+          h('h3', {}, 'Quem recebe'),
+          scopeBar,
+          picker,
+          h('label', { class: 'check' }, verified, h('span', {}, 'Só quem confirmou o email', h('small', {}, 'Menos chance de cair em endereço que não existe.'))),
+          countLine,
+          sampleBox,
+          h('p', { class: 'muted small', style: 'margin:0' }, 'Nunca recebem: bots, a conta oficial, contas apagadas, desativadas, com exclusão marcada ou suspensas. Cada endereço recebe uma vez só.'),
+        ),
+      ),
+      h(
+        'div',
+        { class: 'mail-col' },
+        h('div', { class: 'card' }, h('h3', {}, 'Prévia', h('span', {}, data.from ? `de ${data.from}` : '')), h('div', { class: 'mail-subject' }, previewSubject), frame),
+        h('div', { class: 'card mail-send' }, h('p', { class: 'muted small', style: 'margin:0' }, `Ritmo: ${num(data.perMinute)} por minuto${data.perDay ? `, até ${num(data.perDay)} por dia` : ''} · ${num(data.sentToday)} nas últimas 24 h`), h('div', { class: 'send-row' }, testBtn, sendBtn)),
+      ),
+    ),
+    h('h2', {}, 'Enviados'),
+    list,
+  );
+  setScope(draft.scope);
+  drawChips();
+  refreshPreview();
+}
+
+function campaignCard(c, reload) {
+  const [label, tone] = CAMPAIGN_STATUS[c.status] || [c.status, ''];
+  const done = c.sent + c.failed;
+  const pct = c.total ? Math.round((done / c.total) * 100) : 0;
+  const run = async (action, msg) => {
+    if (action === 'cancel' && !(await ask({ title: 'Cancelar o envio?', message: `Quem ainda não recebeu (${num(c.pending)}) fica sem o email. Os que já foram não voltam.`, confirm: 'Cancelar envio', danger: true }))) return;
+    if (await act(() => api('POST', `/admin/email/campaigns/${c.id}/${action}`), msg)) reload();
+  };
+  const failures = h('div', { class: 'mail-failures', hidden: true });
+  const showFailures = async () => {
+    if (!failures.hidden) return (failures.hidden = true);
+    try {
+      const d = await api('GET', `/admin/email/campaigns/${c.id}`);
+      failures.replaceChildren(...(d.failures || []).map((f) => h('div', { class: 'mail-failure' }, h('b', {}, f.name), h('span', { class: 'muted' }, ` ${f.email}`), h('div', { class: 'muted small' }, f.error || ''))));
+      failures.hidden = false;
+    } catch (e) {
+      toast(e.message, true);
+    }
+  };
+  const bar = h('div', { class: 'mail-bar' }, h('div', { class: 'mail-bar-fill' }));
+  bar.firstChild.style.width = `${pct}%`;
+  return h(
+    'div',
+    { class: 'card mail-campaign' },
+    h('div', { class: 'mail-campaign-head' }, h('div', {}, h('b', {}, c.subject), h('div', { class: 'muted small' }, `${c.audience} · ${ago(c.createdAt)}${c.adminUsername ? ` · por @${c.adminUsername}` : ''}`)), h('span', { class: `pill ${tone}` }, label)),
+    bar,
+    h(
+      'div',
+      { class: 'mail-campaign-foot' },
+      h('span', { class: 'small' }, `${num(c.sent)} de ${num(c.total)} enviados`, c.failed ? h('span', { class: 'mail-failed' }, ` · ${num(c.failed)} com falha`) : null, c.pending && c.status !== 'canceled' ? h('span', { class: 'muted' }, ` · ${num(c.pending)} na fila`) : null),
+      h(
+        'div',
+        { class: 'head-actions' },
+        c.failed ? h('button', { class: 'btn ghost small', onclick: showFailures }, 'Ver falhas') : null,
+        c.failed && c.status !== 'canceled' ? h('button', { class: 'btn ghost small', onclick: () => run('retry', 'As falhas voltaram para a fila.') }, 'Tentar de novo') : null,
+        c.status === 'sending' ? h('button', { class: 'btn ghost small', onclick: () => run('pause', 'Envio pausado.') }, 'Pausar') : null,
+        c.status === 'paused' ? h('button', { class: 'btn small', onclick: () => run('resume', 'Envio retomado.') }, 'Continuar') : null,
+        c.status === 'sending' || c.status === 'paused' ? h('button', { class: 'btn danger small', onclick: () => run('cancel', 'Envio cancelado.') }, 'Cancelar') : null,
+      ),
+    ),
+    c.error ? h('div', { class: 'notice small', style: 'margin:10px 0 0' }, c.error) : null,
+    failures,
+  );
+}
+
 async function userPage(id) {
   const seq = navSeq;
   loading('profile');
@@ -1670,6 +2035,7 @@ const PAGES = [
   ['metric/signups', 'Membros novos'],
   ['blocklist', 'Termos proibidos'],
   ['official', 'Conta oficial'],
+  ['email', 'Central de email'],
   ['admins', 'Administradores'],
   ['log', 'Registro'],
 ];
@@ -2007,7 +2373,7 @@ async function admins() {
 
 // ---------- registro ----------
 
-const ACTIONS = { official_message: 'Mandou mensagem oficial', edit_profile: 'Editou o perfil de', block_term: 'Proibiu o termo', unblock_term: 'Liberou o termo', suspend_server: 'Suspendeu o servidor', unsuspend_server: 'Reativou o servidor', ban: 'Suspendeu', unban: 'Removeu suspensão', logout: 'Derrubou sessões', delete_messages: 'Apagou mensagens de', delete_user: 'Apagou a conta', delete_server: 'Apagou o servidor', delete_message: 'Apagou mensagem', report: 'Mudou denúncia', add_admin: 'Tornou admin', remove_admin: 'Tirou admin de', nsfw_confirm: 'Fixou conteúdo sensível no anexo', nsfw_reject: 'Disse que não é sensível o anexo' };
+const ACTIONS = { official_message: 'Mandou mensagem oficial', email_campaign: 'Disparou email', edit_profile: 'Editou o perfil de', block_term: 'Proibiu o termo', unblock_term: 'Liberou o termo', suspend_server: 'Suspendeu o servidor', unsuspend_server: 'Reativou o servidor', ban: 'Suspendeu', unban: 'Removeu suspensão', logout: 'Derrubou sessões', delete_messages: 'Apagou mensagens de', delete_user: 'Apagou a conta', delete_server: 'Apagou o servidor', delete_message: 'Apagou mensagem', report: 'Mudou denúncia', add_admin: 'Tornou admin', remove_admin: 'Tirou admin de', nsfw_confirm: 'Fixou conteúdo sensível no anexo', nsfw_reject: 'Disse que não é sensível o anexo' };
 
 async function log() {
   loading();

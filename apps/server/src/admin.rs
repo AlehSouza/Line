@@ -95,6 +95,7 @@ pub fn router() -> Router<Arc<App>> {
         .route("/admin/official", get(official))
         .route("/admin/official/messages", post(official_send))
         .route("/reports", post(create_report))
+        .merge(crate::email_center::router())
 }
 
 fn qs_offset(qs: &HashMap<String, String>) -> i64 {

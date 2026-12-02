@@ -105,7 +105,8 @@ EnvironmentFile=/etc/line/line.env
 # Opcional, não é sobrescrito pelo script: TURNSTILE_SITE_KEY e TURNSTILE_SECRET (captcha do cadastro).
 EnvironmentFile=-/etc/line/captcha.env
 EnvironmentFile=-/etc/line/giphy.env
-# SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM: email do "Esqueci minha senha".
+# SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM: email do "Esqueci minha senha" e da central de email do painel.
+# EMAIL_PER_MINUTE (padrão 20) e EMAIL_PER_DAY (padrão 0 = sem limite): ritmo das campanhas da central de email.
 EnvironmentFile=-/etc/line/smtp.env
 # GOOGLE_CLIENT_ID e GOOGLE_CLIENT_SECRET: "Entrar com Google".
 EnvironmentFile=-/etc/line/google.env

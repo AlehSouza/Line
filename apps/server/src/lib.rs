@@ -20,6 +20,7 @@ pub mod gifs;
 pub mod google;
 pub mod ids;
 pub mod limits;
+pub mod email_center;
 pub mod mail;
 pub mod model;
 pub mod music;
@@ -273,6 +274,8 @@ pub async fn start(config: Config) -> std::io::Result<RunningServer> {
     event_reminders::spawn(&app);
     // Contas com pedido de exclusão: apaga de vez depois de 15 dias.
     account_deletion::spawn(&app);
+    // Central de email do painel admin: manda a fila das campanhas aos poucos.
+    email_center::spawn(&app);
     // Mensagens agendadas e lembretes: a cada 10 s manda/avisa o que já venceu.
     let weak_scheduled = Arc::downgrade(&app);
     tokio::spawn(async move {

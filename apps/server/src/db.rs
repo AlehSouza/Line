@@ -791,6 +791,8 @@ pub fn open_database(file: &str) -> rusqlite::Result<Connection> {
     conn.execute_batch(crate::store::stats::SCHEMA)?;
     // Boas-vindas do servidor: tabelas próprias, criadas se faltarem.
     conn.execute_batch(crate::store::onboarding::SCHEMA)?;
+    // Central de email do painel admin: campanhas e fila de destinatários.
+    conn.execute_batch(crate::store::emails::SCHEMA)?;
     Ok(conn)
 }
 
