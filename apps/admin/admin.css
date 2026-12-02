@@ -1665,7 +1665,7 @@ label.check small {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  opacity: 0;
+  opacity: 0.85;
   transition: opacity 0.15s;
 }
 .hero:hover .img-edit {

@@ -3366,7 +3366,7 @@ async fn list_posts(State(app): S, Me(me): Me, Path(id): Path<String>) -> Res {
 const MAX_UPLOAD: usize = 100 * 1024 * 1024;
 
 /// Recebe o arquivo cru no corpo (nome no cabeçalho `x-filename`) e grava em disco.
-async fn upload_attachment(State(app): S, Me(me): Me, headers: HeaderMap, body: Body) -> Res {
+pub(crate) async fn upload_attachment(State(app): S, Me(me): Me, headers: HeaderMap, body: Body) -> Res {
     let filename = headers
         .get("x-filename")
         .and_then(|v| v.to_str().ok())

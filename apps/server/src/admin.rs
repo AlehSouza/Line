@@ -92,6 +92,11 @@ pub fn router() -> Router<Arc<App>> {
             axum::routing::put(set_attachment_nsfw),
         )
         .route("/admin/log", get(log))
+        // Foto/capa nova pelo painel: o backoffice só fala com /api/admin, então o envio passa por aqui.
+        .route(
+            "/admin/uploads",
+            post(admin_upload).layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024)),
+        )
         .route("/admin/official", get(official))
         .route("/admin/official/messages", post(official_send))
         .route("/reports", post(create_report))
@@ -1056,6 +1061,16 @@ async fn set_attachment_nsfw(
 
 async fn log(State(app): S, Admin(_): Admin, Query(qs): Query<HashMap<String, String>>) -> Res {
     ok(app.store.q().admin_log(qs_offset(&qs)))
+}
+
+/// Mesmo envio de arquivo do app, em nome do admin (o id volta para virar foto ou capa).
+async fn admin_upload(
+    State(app): S,
+    Admin(me): Admin,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Body,
+) -> Res {
+    crate::routes::upload_attachment(State(app), Me(me), headers, body).await
 }
 
 // ---------- conta oficial do Line ----------
