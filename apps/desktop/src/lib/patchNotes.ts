@@ -130,6 +130,11 @@ export const PATCH_NOTES: PatchNote[] = [
     ],
     improvements: [
       {
+        icon: 'message',
+        title: 'Menções mais certeiras',
+        text: 'Ao digitar só @, o agente do servidor continua aparecendo em primeiro. Começou a escrever um nome depois do @? A lista mostra primeiro quem mais combina com o que você digitou, e o agente só aparece se o nome dele bater.',
+      },
+      {
         icon: 'shield',
         title: '15 dias para voltar',
         text: 'Pediu para excluir a sua conta? Ela fica inativa por 15 dias antes de ser apagada de vez. Se mudar de ideia, é só entrar de novo dentro desse prazo que tudo volta como estava, e a conta oficial do Line avisa que a sua conta foi restaurada.',

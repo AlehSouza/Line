@@ -32,6 +32,18 @@ type Option =
   | { kind: 'role'; id: string; label: string; sub: string; insert: string; color: string | null }
   | { kind: 'channel'; id: string; label: string; sub: string; insert: string };
 
+/** Quanto menor, mais relevante: 0 igual, 1 começa com, 2 começo de palavra, 3 contém, 4 não bate. */
+function relevance(query: string, ...xs: (string | null | undefined)[]): number {
+  let best = 4;
+  for (const raw of xs) {
+    if (!raw) continue;
+    const x = raw.toLowerCase();
+    const r = x === query ? 0 : x.startsWith(query) ? 1 : x.split(/[\s._-]+/).some((w) => w.startsWith(query)) ? 2 : x.includes(query) ? 3 : 4;
+    if (r < best) best = r;
+  }
+  return best;
+}
+
 /** Lista que aparece ao digitar @ no campo de mensagem (membros, @aqui/@todos e cargos) ou # (canais do servidor). */
 export function MentionPicker({
   serverId,
@@ -80,9 +92,11 @@ export function MentionPicker({
       .map((id) => state.users[id])
       .filter((u): u is NonNullable<typeof u> => !!u && u.id !== meId)
       .map((u) => ({ u, name: displayNameIn(state, serverId, u.id) }))
-      // O agente do servidor aparece sempre, em primeiro, mesmo que não bata com o que foi digitado.
-      .filter(({ u, name }) => (serverId && u.bot) || match(name, u.username, u.displayName))
-      .sort((a, b) => Number(!!b.u.bot) - Number(!!a.u.bot) || a.name.localeCompare(b.name))
+      .filter(({ u, name }) => match(name, u.username, u.displayName))
+      // Só "@": o agente do servidor vem em primeiro. Com texto depois do "@", vale só a relevância
+      // (exato, começa com, começo de palavra, contém) e o agente entra na posição normal se bater.
+      .map((x) => ({ ...x, rank: query ? relevance(query, x.name, x.u.username, x.u.displayName) : x.u.bot ? 0 : 1 }))
+      .sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name))
       .slice(0, 9)
       .map(({ u, name }) => ({ kind: 'user', id: u.id, label: name, sub: u.bot ? 'Agente' : u.username, insert: `${mentionTag(state, serverId, u.username)} ` }));
     if (!serverId) return users;
