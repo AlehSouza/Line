@@ -40,7 +40,7 @@
       "image": "https://useline.tech/site/icon.png",
       "description": "App de chat, voz e vídeo para a sua comunidade: chamadas com som limpo, transmissão de tela em alta qualidade, servidores, bot de música, efeitos de câmera e perfil personalizado. Grátis, sem anúncios e sem assinatura.",
       "applicationCategory": "CommunicationApplication",
-      "operatingSystem": "Windows 10, Windows 11, macOS 11 ou mais novo, Linux, navegador",
+      "operatingSystem": "Windows 10, Windows 11, Linux, navegador",
       "inLanguage": "pt-BR",
       "isAccessibleForFree": true,
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "BRL" }
@@ -49,10 +49,9 @@
       "@type": "FAQPage",
       "mainEntity": [
         { "@type": "Question", "name": "O Line é gratuito?", "acceptedAnswer": { "@type": "Answer", "text": "Sim. Não existe plano pago, assinatura nem anúncio. Todos os recursos estão liberados para todo mundo." } },
-        { "@type": "Question", "name": "Preciso instalar alguma coisa?", "acceptedAnswer": { "@type": "Answer", "text": "Não. O Line completo, com chamadas, funciona no navegador em useline.tech/app. O app de computador abre mais rápido, mostra notificações do sistema e, no Windows e no macOS, se atualiza sozinho." } },
-        { "@type": "Question", "name": "Em quais sistemas o Line funciona?", "acceptedAnswer": { "@type": "Answer", "text": "Windows 10 e 11, macOS 11 ou mais novo, Linux (Ubuntu, Debian, Fedora e outras) e direto no navegador, como Chrome, Edge e Firefox. Sua conta é a mesma em todos." } },
-        { "@type": "Question", "name": "O Windows avisou que o app é desconhecido. O que fazer?", "acceptedAnswer": { "@type": "Answer", "text": "É um aviso padrão do Windows para apps novos, pode ficar tranquilo. Clique em Mais informações e depois em Executar assim mesmo. Ele aparece só na primeira instalação." } },
-        { "@type": "Question", "name": "O macOS diz que o app está danificado. O que fazer?", "acceptedAnswer": { "@type": "Answer", "text": "É um aviso padrão do macOS para apps baixados fora da App Store. Arraste o Line para Aplicativos, clique nele com o botão direito e escolha Abrir. Se o aviso continuar, abra o Terminal e cole xattr -cr /Applications/Line.app." } }
+        { "@type": "Question", "name": "Preciso instalar alguma coisa?", "acceptedAnswer": { "@type": "Answer", "text": "Não. O Line completo, com chamadas, funciona no navegador em useline.tech/app. O app de computador abre mais rápido, mostra notificações do sistema e, no Windows, se atualiza sozinho." } },
+        { "@type": "Question", "name": "Em quais sistemas o Line funciona?", "acceptedAnswer": { "@type": "Answer", "text": "Windows 10 e 11, Linux (Ubuntu, Debian, Fedora e outras) e direto no navegador, como Chrome, Edge e Firefox. No Mac, use o Line pelo navegador. Sua conta é a mesma em todos." } },
+        { "@type": "Question", "name": "O Windows avisou que o app é desconhecido. O que fazer?", "acceptedAnswer": { "@type": "Answer", "text": "É um aviso padrão do Windows para apps novos, pode ficar tranquilo. Clique em Mais informações e depois em Executar assim mesmo. Ele aparece só na primeira instalação." } }
       ]
     }
   ]
@@ -427,7 +426,7 @@ main { display: block; overflow-x: clip; }
 .nolist { list-style: none; margin: 22px 0 0; padding: 0; display: grid; gap: 10px; }
 .nolist li { display: flex; align-items: center; gap: 10px; font-size: 15.5px; }
 .nolist svg { width: 18px; height: 18px; color: var(--online); flex: none; }
-.os-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.os-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .os-tile { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 20px 8px 16px; border-radius: 16px; background: var(--panel-2); box-shadow: inset 0 0 0 1px var(--rule); font-size: 14px; font-weight: 600; transition: box-shadow .4s, background-color .4s, translate .4s var(--ease); }
 .os-tile svg { width: 30px; height: 30px; color: var(--soft); transition: color .4s; }
 .os-tile small { font: 400 11.5px/1 var(--mono); color: var(--muted); }
@@ -438,7 +437,7 @@ main { display: block; overflow-x: clip; }
 
 /* ---------- Downloads ---------- */
 .dl { background: linear-gradient(180deg, var(--bg) 0%, var(--bg-1) 100%); }
-.dl-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: clamp(40px, 5vw, 64px); }
+.dl-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: clamp(40px, 5vw, 64px); }
 .os { position: relative; display: flex; flex-direction: column; padding: 30px 28px 28px; border-radius: 24px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--rule-soft); transition: translate .35s var(--ease), box-shadow .35s; }
 .os:hover { translate: 0 -4px; box-shadow: inset 0 0 0 1px var(--rule); }
 .os.rec { background: linear-gradient(180deg, rgba(94, 62, 210, .16), var(--panel) 60%); box-shadow: inset 0 0 0 1px rgba(94, 62, 210, .65), 0 30px 80px -40px var(--brand); }
@@ -655,14 +654,14 @@ main { display: block; overflow-x: clip; }
     <canvas class="stars" aria-hidden="true"></canvas>
     <div class="wrap">
       <div class="hero-copy">
-        <a class="pill intro" href="#baixar" style="--d:0"><b class="js-ver-pill">Versão mais recente</b>Windows, macOS e Linux<svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
+        <a class="pill intro" href="#baixar" style="--d:0"><b class="js-ver-pill">Versão mais recente</b>Windows e Linux<svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
         <h1 class="d" id="t-hero">O lugar da sua turma conversar, jogar e se ver</h1>
         <p class="lede intro" style="--d:420">Chamadas com som limpo, transmissão de tela em alta qualidade, servidores organizados e um perfil com a sua cara. Tudo num app leve e rápido, grátis, sem anúncios e sem assinatura.</p>
         <div class="cta intro" style="--d:540">
           <a class="btn btn-white js-dl" href="#baixar"><svg aria-hidden="true"><use href="#i-down"/></svg><span class="js-dl-label">Baixar o Line</span></a>
           <a class="btn btn-brand" href="/app/"><svg aria-hidden="true"><use href="#i-globe"/></svg>Abrir no navegador</a>
         </div>
-        <p class="cta-note intro js-note" style="--d:640">Windows 10 e 11 · macOS 11+ · Linux · Navegador</p>
+        <p class="cta-note intro js-note" style="--d:640">Windows 10 e 11 · Linux · Navegador</p>
       </div>
 
       <div class="hero-stage" aria-hidden="true">
@@ -721,7 +720,6 @@ main { display: block; overflow-x: clip; }
       <div class="platforms">
         <span>Disponível para</span>
         <span><svg aria-hidden="true"><use href="#i-win"/></svg>Windows</span>
-        <span><svg aria-hidden="true"><use href="#i-mac"/></svg>macOS</span>
         <span><svg aria-hidden="true"><use href="#i-linux"/></svg>Linux</span>
         <span><svg aria-hidden="true"><use href="#i-globe"/></svg>Navegador</span>
       </div>
@@ -886,15 +884,14 @@ main { display: block; overflow-x: clip; }
         </article>
         <article class="card c-12 rv">
           <h3>Em todos os seus computadores</h3>
-          <p>Instale no Windows, no macOS ou no Linux, ou use direto no navegador, até no celular. Sua conta, seus servidores e suas conversas acompanham você em todo lugar.</p>
+          <p>Instale no Windows ou no Linux, ou use direto no navegador, no Mac e até no celular. Sua conta, seus servidores e suas conversas acompanham você em todo lugar.</p>
           <div class="card-vis">
             <div class="os-row js-os-row">
               <div class="os-tile"><svg aria-hidden="true"><use href="#i-win"/></svg>Windows<small>10 e 11</small></div>
-              <div class="os-tile"><svg aria-hidden="true"><use href="#i-mac"/></svg>macOS<small>11+</small></div>
               <div class="os-tile"><svg aria-hidden="true"><use href="#i-linux"/></svg>Linux<small>deb · rpm</small></div>
               <div class="os-tile"><svg aria-hidden="true"><use href="#i-globe"/></svg>Navegador<small>sem instalar</small></div>
             </div>
-            <p class="sync"><svg aria-hidden="true"><use href="#i-sync"/></svg>Novidades chegam sozinhas no Windows e no macOS</p>
+            <p class="sync"><svg aria-hidden="true"><use href="#i-sync"/></svg>Novidades chegam sozinhas no Windows</p>
           </div>
         </article>
       </div>
@@ -923,20 +920,7 @@ main { display: block; overflow-x: clip; }
           </ul>
           <a class="btn btn-ghost js-get" data-os="windows" href="/updates/latest/Line-windows-setup.exe" download><svg aria-hidden="true"><use href="#i-down"/></svg>Baixar para Windows</a>
         </article>
-        <article class="os rv" style="--i:1" data-os="mac">
-          <span class="rec-tag">Recomendado</span>
-          <div class="os-ico"><svg aria-hidden="true"><use href="#i-mac"/></svg></div>
-          <h3>macOS</h3>
-          <p class="meta"><span class="js-ver">Versão mais recente</span> · Apple Silicon e Intel · .dmg</p>
-          <ul>
-            <li><svg aria-hidden="true"><use href="#i-check"/></svg>macOS 11 (Big Sur) ou mais novo</li>
-            <li><svg aria-hidden="true"><use href="#i-check"/></svg>Chamadas de voz e vídeo</li>
-            <li><svg aria-hidden="true"><use href="#i-check"/></svg>Sempre atualizado sozinho</li>
-          </ul>
-          <a class="btn btn-ghost js-get" data-os="mac" href="/updates/latest/Line-macos.dmg" download><svg aria-hidden="true"><use href="#i-down"/></svg>Baixar para macOS</a>
-          <p class="alt">Na primeira vez, abra com o botão direito e escolha Abrir.</p>
-        </article>
-        <article class="os rv" style="--i:2" data-os="linux">
+        <article class="os rv" style="--i:1" data-os="linux">
           <span class="rec-tag">Recomendado</span>
           <div class="os-ico" style="color:#f5c451"><svg aria-hidden="true"><use href="#i-linux"/></svg></div>
           <h3>Linux</h3>
@@ -957,7 +941,7 @@ main { display: block; overflow-x: clip; }
       </div>
       <details class="help">
         <summary>Apareceu um aviso ao abrir o instalador?</summary>
-        <p>É normal e pode ficar tranquilo. No Windows, clique em <b>Mais informações</b> e depois em <b>Executar assim mesmo</b>. No macOS, arraste o Line para Aplicativos e, na primeira vez, clique nele com o botão direito e escolha <b>Abrir</b>. Se aparecer que o app está danificado, abra o Terminal e cole <code>xattr -cr /Applications/Line.app</code>.</p>
+        <p>É normal e pode ficar tranquilo. No Windows, clique em <b>Mais informações</b> e depois em <b>Executar assim mesmo</b>.</p>
       </details>
     </div>
   </section>
@@ -977,19 +961,15 @@ main { display: block; overflow-x: clip; }
         </details>
         <details class="qa">
           <summary>Preciso instalar alguma coisa?<i aria-hidden="true"><svg><use href="#i-plus"/></svg></i></summary>
-          <div class="ans"><p>Não. O Line completo, com chamadas, funciona no navegador em <a href="/app/">useline.tech/app</a>. O app de computador abre mais rápido, mostra notificações do sistema e, no Windows e no macOS, se atualiza sozinho.</p></div>
+          <div class="ans"><p>Não. O Line completo, com chamadas, funciona no navegador em <a href="/app/">useline.tech/app</a>. O app de computador abre mais rápido, mostra notificações do sistema e, no Windows, se atualiza sozinho.</p></div>
         </details>
         <details class="qa">
           <summary>Em quais sistemas o Line funciona?<i aria-hidden="true"><svg><use href="#i-plus"/></svg></i></summary>
-          <div class="ans"><p>Windows 10 e 11, macOS 11 ou mais novo, Linux (Ubuntu, Debian, Fedora e outras) e direto no navegador, como Chrome, Edge e Firefox. Sua conta é a mesma em todos.</p></div>
+          <div class="ans"><p>Windows 10 e 11, Linux (Ubuntu, Debian, Fedora e outras) e direto no navegador, como Chrome, Edge e Firefox. No Mac, use o Line pelo navegador. Sua conta é a mesma em todos.</p></div>
         </details>
         <details class="qa">
           <summary>O Windows avisou que o app é desconhecido. O que fazer?<i aria-hidden="true"><svg><use href="#i-plus"/></svg></i></summary>
           <div class="ans"><p>É um aviso padrão do Windows para apps novos, pode ficar tranquilo. Clique em <b>Mais informações</b> e depois em <b>Executar assim mesmo</b>. Ele aparece só na primeira instalação.</p></div>
-        </details>
-        <details class="qa">
-          <summary>O macOS diz que o app está danificado. O que fazer?<i aria-hidden="true"><svg><use href="#i-plus"/></svg></i></summary>
-          <div class="ans"><p>É um aviso padrão do macOS para apps baixados fora da App Store. Arraste o Line para Aplicativos, clique nele com o botão direito e escolha <b>Abrir</b>. Se o aviso continuar, abra o Terminal e cole <code>xattr -cr /Applications/Line.app</code>.</p></div>
         </details>
       </div>
     </div>
@@ -1001,7 +981,7 @@ main { display: block; overflow-x: clip; }
     <div class="wrap">
       <svg class="logo-draw js-logo-draw" viewBox="-2 -2 70.64 76.38" aria-hidden="true"><path pathLength="1" d="M18.61,35.87c1.78,4.8-8.96,8.49-10.5,3.6C6.33,34.66,17.07,30.98,18.61,35.87Z"/><path pathLength="1" d="M54.79,37.43c1.78,4.8-8.96,8.48-10.5,3.6C42.51,36.22,53.25,32.54,54.79,37.43Z"/><path pathLength="1" d="M17.16.26s.52-.45.84-.15c.43.4.71,1.55.71,1.55.69,2.2,1.51,5.8,1.11,10.19-.52,5.66-3.13,10.37-4.58,12.86-.68,1.17-12.82,11.61-13.36,11.22-.82-.57-.21-9.68,2.12-14.89C7.51,13.2,13.51,3.22,17.16.26Z"/><path pathLength="1" d="M66.26,46.35c-.54-1.39-.99-2.4-1.29-3.05-1.69,10.89-13.92,13.6-23.81,10.98-8.66-4.13,2.97-17.48,3.32-17.94,3.88-4.08,8.74-4.55,9.79-4.61-6.22-4.64-9.25-12.09-10.14-17.45l-4.23,8.59h-13.17l-4.24-8.59c-.88,4.95-3.55,12.35-9.4,16.76,6.95,1.03,15.34,8.12,15.07,19.71,0,0,.11,1.12-2.89,2.74-9.43,2.58-21.47.06-23.66-10.1-8.5,15.21,18.82,28.97,31.7,28.99C45.31,72.45,69.98,60.24,66.26,46.35ZM37.68,55.55c-.61,2.02-3.44,3.56-4.45,3.51-.93-.04-3.81-1.38-4.37-3.54-.16-1.47,2.18-1.66,4.19-1.66S37.92,54.05,37.68,55.55Z"/><path pathLength="1" d="M49.58.26s-.52-.45-.84-.15c-.43.4-.72,1.55-.72,1.55-.68,2.2-1.5,5.8-1.1,10.19.51,5.66,3.13,10.37,4.57,12.86.68,1.17,12.83,11.61,13.37,11.22.81-.57.21-9.68-2.12-14.89C59.23,13.2,53.22,3.22,49.58.26Z"/></svg>
       <h2 class="d split rv" id="t-final">Chame a sua turma para o Line</h2>
-      <p class="lede rv" style="--i:1">Crie sua conta em segundos e comece a conversar. Grátis para sempre no Windows, macOS, Linux e navegador.</p>
+      <p class="lede rv" style="--i:1">Crie sua conta em segundos e comece a conversar. Grátis para sempre no Windows, Linux e navegador.</p>
       <div class="cta rv" style="--i:2">
         <a class="btn btn-white js-dl" href="#baixar"><svg aria-hidden="true"><use href="#i-down"/></svg><span class="js-dl-label">Baixar o Line</span></a>
         <a class="btn btn-brand" href="/app/"><svg aria-hidden="true"><use href="#i-globe"/></svg>Abrir no navegador</a>
@@ -1026,7 +1006,7 @@ main { display: block; overflow-x: clip; }
 
 <div class="dock" role="region" aria-label="Baixar o Line">
   <svg aria-hidden="true"><use href="#logo"/></svg>
-  <div><b>Line</b><small class="js-dock-sub">Grátis para Windows, macOS e Linux</small></div>
+  <div><b>Line</b><small class="js-dock-sub">Grátis para Windows e Linux</small></div>
   <a class="btn btn-brand btn-sm js-dl js-dock-btn" href="#baixar"><svg aria-hidden="true"><use href="#i-down"/></svg><span class="js-dl-label">Baixar</span></a>
 </div>
 
@@ -1066,14 +1046,15 @@ main { display: block; overflow-x: clip; }
   }
   const OS = {
     windows: { href: SITE + '/updates/latest/Line-windows-setup.exe', label: 'Baixar para Windows', note: 'Windows 10 e 11 · 64 bits', name: 'Windows' },
-    mac: { href: SITE + '/updates/latest/Line-macos.dmg', label: 'Baixar para macOS', note: 'macOS 11 ou mais novo · Apple Silicon e Intel', name: 'macOS' },
+    // Sem app para macOS por enquanto: no Mac o botão abre o Line no navegador.
+    mac: { href: SITE + '/app/', label: 'Abrir no navegador', note: 'No Mac, use o Line direto no navegador', name: 'o navegador', web: true },
     linux: { href: '#baixar', label: 'Baixar para Linux', note: '.deb, .rpm e AppImage', name: 'Linux' },
   };
   if (os) {
     const o = OS[os];
     $$('.js-dl').forEach(a => {
       a.href = o.href;
-      if (o.href === '#baixar') return;
+      if (o.href === '#baixar' || o.web) return;
       a.dataset.os = os; a.classList.add('js-get');
       if (SITE) { a.target = '_blank'; a.rel = 'noopener'; } else a.setAttribute('download', '');
     });
@@ -1081,7 +1062,7 @@ main { display: block; overflow-x: clip; }
     const card = $(`.os[data-os="${os}"]`);
     if (card) { card.classList.add('rec'); $('.btn', card).classList.replace('btn-ghost', 'btn-white'); }
     $('.js-note').innerHTML = `${o.note} · <a href="#baixar">Outros sistemas</a>`;
-    $('.js-dock-sub').textContent = `Grátis para ${o.name}`;
+    $('.js-dock-sub').textContent = o.web ? 'Grátis, direto no navegador' : `Grátis para ${o.name}`;
   } else if (mobile) {
     $$('.js-dl-label').forEach(s => s.textContent = 'Ver downloads');
     $('.js-dock-sub').textContent = 'Instale no seu computador';
@@ -1107,7 +1088,6 @@ main { display: block; overflow-x: clip; }
   /* Depois de baixar: os próximos passos, para ninguém travar no aviso do sistema. */
   const STEPS = {
     windows: ['Abra o <b>Line-windows-setup.exe</b> que acabou de baixar.', 'Se o Windows mostrar um aviso, clique em <b>Mais informações</b> e em <b>Executar assim mesmo</b>.', 'Crie sua conta e convide as pessoas para o seu servidor.'],
-    mac: ['Abra o <b>.dmg</b> e arraste o Line para Aplicativos.', 'Na primeira vez, clique no Line com o botão direito e escolha <b>Abrir</b>.', 'Crie sua conta e convide as pessoas para o seu servidor.'],
     linux: ['Instale com <code>sudo apt install ./Line-linux.deb</code> (ou use o .rpm ou o AppImage).', 'Abra o Line pelo menu de aplicativos.', 'Crie sua conta e convide as pessoas para o seu servidor.'],
   };
   const toast = $('.toast');
@@ -1129,7 +1109,7 @@ main { display: block; overflow-x: clip; }
   /* useline.tech/downloads abre esta mesma página já na seção de downloads. */
   if (location.pathname.replace(/\/+$/, '') === '/downloads') {
     if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
-    document.title = 'Baixar o Line para Windows, macOS e Linux';
+    document.title = 'Baixar o Line para Windows e Linux';
     const go = () => $('#baixar').scrollIntoView();
     requestAnimationFrame(go);
     if (document.fonts) document.fonts.ready.then(go);
