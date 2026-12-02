@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import './globals.css';
 import { DialogHost } from '@/components/Dialogs';
 import { TooltipHost } from '@/components/Tooltip';
+import { crashBootScript } from '@/lib/crashBoot';
 import { liteBootScript } from '@/lib/liteBoot';
 import { themeBootScript } from '@/lib/theme';
 
@@ -15,6 +16,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="pt-BR" suppressHydrationWarning>
       <head>
+        <script dangerouslySetInnerHTML={{ __html: crashBootScript }} />
         <script dangerouslySetInnerHTML={{ __html: themeBootScript }} />
         <script dangerouslySetInnerHTML={{ __html: liteBootScript }} />
       </head>

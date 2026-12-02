@@ -196,7 +196,8 @@ fn take_updated_marker(app: &tauri::AppHandle) -> bool {
     let target = std::fs::read_to_string(&path).unwrap_or_default().trim().to_string();
     let _ = std::fs::remove_file(&path);
     let current = app.package_info().version.to_string();
-    let is_version = target.chars().next().is_some_and(|c| c.is_ascii_digit());
+    // Versões antigas gravavam só "1" na marca: isso não é versão (dava aviso falso de falha).
+    let is_version = target.contains('.') && target.chars().next().is_some_and(|c| c.is_ascii_digit());
     if is_version && target != current && age < std::time::Duration::from_secs(7 * 24 * 3600) {
         tracing::error!("a atualização para a versão {target} não terminou de instalar (o app continua na {current})");
         if let Ok(mut v) = UPDATE_FAILED.lock() {
@@ -884,6 +885,94 @@ fn is_app_url(url: &tauri::Url) -> bool {
     }
 }
 
+/// Endereço da tela de erro do Line na mesma origem da página atual (o app embutido ou o
+/// localhost:3000 no desenvolvimento). None se a página atual já é a tela de erro ou não é do app.
+#[cfg(windows)]
+fn error_page_url(current: &str, reason: &str) -> Option<String> {
+    let url = tauri::Url::parse(current).ok()?;
+    if !is_app_url(&url) || !matches!(url.scheme(), "http" | "https") || url.path() == "/erro.html" {
+        return None;
+    }
+    let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+    Some(format!("{}://{}{port}/erro.html?motivo={reason}", url.scheme(), url.host_str()?))
+}
+
+#[cfg(windows)]
+fn webview_source(core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2) -> String {
+    let mut src = windows::core::PWSTR::null();
+    if unsafe { core.Source(&mut src) }.is_err() {
+        return String::new();
+    }
+    webview2_com::take_pwstr(src)
+}
+
+/// No lugar da página padrão do WebView2 ("This page couldn't load", em inglês), mostra a tela
+/// de erro do próprio Line quando a página do app cai ou não consegue carregar.
+#[cfg(windows)]
+fn watch_page_failures(core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::*;
+    use webview2_com::{NavigationCompletedEventHandler, ProcessFailedEventHandler};
+
+    let mut token = 0i64;
+    let _ = unsafe { core.add_ProcessFailed(
+        &ProcessFailedEventHandler::create(Box::new(|webview, args| unsafe {
+            let (Some(webview), Some(args)) = (webview, args) else { return Ok(()) };
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+            args.ProcessFailedKind(&mut kind)?;
+            if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                // A página do app fechou (falta de memória, falha da placa de vídeo etc.).
+                let src = webview_source(&webview);
+                tracing::error!("a página do app fechou sozinha");
+                if let Some(url) = error_page_url(&src, "travou") {
+                    let _ = webview.Navigate(&windows::core::HSTRING::from(url));
+                } else {
+                    let _ = webview.Reload();
+                }
+            } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE {
+                tracing::warn!("a página do app parou de responder");
+            } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+                tracing::error!("o WebView2 fechou (processo principal)");
+            } else {
+                tracing::warn!("processo do WebView2 falhou (tipo {})", kind.0);
+            }
+            Ok(())
+        })),
+        &mut token,
+    ) };
+
+    let _ = unsafe { core.add_NavigationCompleted(
+        &NavigationCompletedEventHandler::create(Box::new(|webview, args| unsafe {
+            let (Some(webview), Some(args)) = (webview, args) else { return Ok(()) };
+            let mut ok = windows::core::BOOL::default();
+            args.IsSuccess(&mut ok)?;
+            if ok.as_bool() {
+                return Ok(());
+            }
+            let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+            args.WebErrorStatus(&mut status)?;
+            // Cancelada: link externo (abre no navegador) ou outra navegação começou por cima.
+            // Abortada: costuma ser um download. Nenhuma das duas é erro da página.
+            if status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
+                || status == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
+            {
+                return Ok(());
+            }
+            let src = webview_source(&webview);
+            tracing::error!("a página do app não carregou (status {})", status.0);
+            let offline = status == COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED
+                || status == COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT
+                || status == COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED
+                || status == COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT
+                || status == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET;
+            if let Some(url) = error_page_url(&src, if offline { "conexao" } else { "carregar" }) {
+                let _ = webview.Navigate(&windows::core::HSTRING::from(url));
+            }
+            Ok(())
+        })),
+        &mut token,
+    ) };
+}
+
 fn create_window(app: &tauri::AppHandle) -> tauri::Result<WebviewWindow> {
     let opener = app.clone();
     let opener2 = app.clone();
@@ -964,6 +1053,7 @@ fn create_window(app: &tauri::AppHandle) -> tauri::Result<WebviewWindow> {
             {
                 let _ = profile.SetPreferredTrackingPreventionLevel(COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE);
             }
+            watch_page_failures(&core);
         }
     });
 

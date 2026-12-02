@@ -150,6 +150,23 @@ export const PATCH_NOTES: PatchNote[] = [
         text: 'Nos resultados da busca, escolha se quer ver primeiro as mensagens mais recentes ou as mais antigas.',
       },
     ],
+    fixes: [
+      {
+        icon: 'wrench',
+        title: 'O Line volta a abrir depois de entrar',
+        text: 'Na atualização de hoje, o app podia travar logo depois do login e mostrar uma tela de erro no lugar das suas conversas. Isso foi corrigido.',
+      },
+      {
+        icon: 'refresh',
+        title: 'Nada de tela preta com erro em inglês',
+        text: 'Se alguma coisa der errado ao abrir ou usar o Line, agora aparece uma tela do próprio Line explicando o que houve, com um botão para tentar de novo. Suas conversas continuam a salvo.',
+      },
+      {
+        icon: 'wrench',
+        title: 'Aviso de atualização que não falhou',
+        text: 'Quem atualizou o Line hoje podia ver um aviso de que a atualização não tinha terminado de instalar, mesmo tendo dado tudo certo. O aviso falso sumiu.',
+      },
+    ],
   },
   {
     id: '2026-12-01',

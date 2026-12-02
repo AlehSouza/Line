@@ -3,6 +3,7 @@
 import { AlarmClock, CalendarClock } from 'lucide-react';
 import type { Reminder, ScheduledMessage } from '@line/shared';
 import { useEffect, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { ensureServerLoaded, jumpToMessage } from '@/lib/session';
 import { dmTitle, mentionsToText, textToMentions, useLine } from '@/lib/store';
 import {
@@ -83,7 +84,7 @@ export function ReminderSubmenu({ messageId }: { messageId: string }) {
 // ---------- faixa "N mensagens agendadas" em cima da caixa de texto ----------
 
 export function ScheduledBar({ channelId }: { channelId: string }) {
-  const items = useReminders((s) => s.scheduled.filter((x) => x.channelId === channelId));
+  const items = useReminders(useShallow((s) => s.scheduled.filter((x) => x.channelId === channelId)));
   const [open, setOpen] = useState(false);
   if (!items.length) return null;
   const next = items[0]!;
@@ -496,7 +497,7 @@ function RingingCard({ reminder }: { reminder: Reminder }) {
 
 export function ScheduleHost() {
   const dialog = useReminders((s) => s.dialog);
-  const ringing = useReminders((s) => s.ringing.map((id) => s.reminders.find((r) => r.id === id)).filter((r): r is Reminder => !!r));
+  const ringing = useReminders(useShallow((s) => s.ringing.map((id) => s.reminders.find((r) => r.id === id)).filter((r): r is Reminder => !!r)));
 
   useEffect(() => {
     const onFail = (e: Event) => {
