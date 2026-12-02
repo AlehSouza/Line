@@ -199,16 +199,20 @@ jobs:
     needs: [server, windows, linux]
     runs-on: ubuntu-latest
     steps:
+      # Só os instaladores: o build web também é artefato, mas não vai na release.
       - uses: actions/download-artifact@v4
         with:
-          path: dist
-          merge-multiple: true
+          name: Line-instalador-windows
+          path: dist/windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: Line-linux
+          path: dist/linux
       - name: Criar release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # O artefato do macOS vem com subpastas (dmg/, macos/): junta tudo numa pasta só,
-          # porque o gh não sobe diretórios.
+          # Os artefatos vêm com subpastas: junta tudo numa pasta só, porque o gh não sobe diretórios.
           mkdir -p files
           find dist -type f -exec cp {} files/ \;
           ls -la files
@@ -226,7 +230,7 @@ jobs:
             --notes "Instaladores gerados automaticamente a partir de ${{ github.sha }}.
 
           - **Windows**: baixe o \`.exe\` e execute (instala só para o seu usuário).
-          - **Linux**: \`.deb\` (Debian/Ubuntu: \`sudo apt install ./Line_*_amd64.deb\`), \`.rpm\` (Fedora: \`sudo dnf install ./Line-*.rpm\`) ou \`.AppImage\` (qualquer distro: \`chmod +x\` e abrir).
+          - **Linux**: \`.deb\` (Debian/Ubuntu: \`sudo apt install ./Line_*_amd64.deb\`), \`.rpm\` (Fedora: \`sudo dnf install ./Line-*.rpm\`) ou \`.AppImage\` (qualquer distro: \`chmod +x\` e abrir)."
 
   updates:
     name: Publicar atualização do app (VPS)
