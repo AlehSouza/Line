@@ -988,14 +988,131 @@ async function uploadImage(file, url) {
   return data.id;
 }
 
+/** Mesmos recortes do app (ImageCropper): moldura na tela e tamanho final da imagem. */
+const CROP = {
+  avatar: { w: 300, h: 300, outW: 512, outH: 512, round: true },
+  banner: { w: 480, h: 160, outW: 1200, outH: 400, round: false },
+};
+
+function loadImage(url) {
+  return new Promise((resolve) => {
+    const img = document.createElement('img');
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = url;
+  });
+}
+
+/** "Ajustar imagem": arrasta para enquadrar e usa o zoom. Devolve { file, url } recortados ou null. */
+async function cropImage(url, kind) {
+  const img = await loadImage(url);
+  if (!img) return toast('Não deu para abrir essa imagem.', true), null;
+  const f = CROP[kind];
+  return new Promise((resolve) => {
+    const base = Math.max(f.w / img.naturalWidth, f.h / img.naturalHeight);
+    let zoom = 1;
+    let off = { x: 0, y: 0 };
+    const pic = h('img', { src: url, alt: '', class: 'crop-img', draggable: 'false' });
+    const frame = h('div', { class: f.round ? 'crop-frame round' : 'crop-frame', style: `width:${f.w}px;height:${f.h}px` });
+    const stage = h('div', { class: 'crop-stage' }, pic, frame);
+    const slider = h('input', { type: 'range', min: 1, max: 3, step: 0.01, value: 1, 'aria-label': 'Zoom' });
+    const clamp = (o, sc) => {
+      const mx = Math.max(0, (img.naturalWidth * sc - f.w) / 2);
+      const my = Math.max(0, (img.naturalHeight * sc - f.h) / 2);
+      return { x: Math.min(mx, Math.max(-mx, o.x)), y: Math.min(my, Math.max(-my, o.y)) };
+    };
+    const draw = () => {
+      const sc = base * zoom;
+      pic.style.width = `${img.naturalWidth * sc}px`;
+      pic.style.height = `${img.naturalHeight * sc}px`;
+      pic.style.transform = `translate(calc(-50% + ${off.x}px), calc(-50% + ${off.y}px))`;
+      slider.value = String(zoom);
+    };
+    const setZoom = (z) => {
+      zoom = Math.min(3, Math.max(1, z));
+      off = clamp(off, base * zoom);
+      draw();
+    };
+    let drag = null;
+    stage.addEventListener('pointerdown', (e) => {
+      stage.setPointerCapture(e.pointerId);
+      drag = { x: e.clientX, y: e.clientY, ox: off.x, oy: off.y };
+    });
+    stage.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      off = clamp({ x: drag.ox + e.clientX - drag.x, y: drag.oy + e.clientY - drag.y }, base * zoom);
+      draw();
+    });
+    const stop = () => (drag = null);
+    stage.addEventListener('pointerup', stop);
+    stage.addEventListener('pointercancel', stop);
+    stage.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        setZoom(zoom - e.deltaY * 0.002);
+      },
+      { passive: false },
+    );
+    slider.addEventListener('input', () => setZoom(Number(slider.value)));
+    const done = (result) => {
+      document.removeEventListener('keydown', onKey, true);
+      overlay.remove();
+      resolve(result);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        done(null);
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    const apply = () => {
+      const sc = base * zoom;
+      const dw = img.naturalWidth * sc;
+      const dh = img.naturalHeight * sc;
+      const canvas = document.createElement('canvas');
+      canvas.width = f.outW;
+      canvas.height = f.outH;
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      const sx = -((f.w - dw) / 2 + off.x) / sc;
+      const sy = -((f.h - dh) / 2 + off.y) / sc;
+      ctx.drawImage(img, sx, sy, f.w / sc, f.h / sc, 0, 0, f.outW, f.outH);
+      const out = canvas.toDataURL('image/webp', 0.92);
+      canvas.toBlob((blob) => done(blob ? { file: new window.File([blob], `${kind}.webp`, { type: 'image/webp' }), url: out } : null), 'image/webp', 0.92);
+    };
+    const btn = (label, cls, onclick) => h('button', { class: cls, onclick }, label);
+    const box = h(
+      'div',
+      { class: 'crop-box' },
+      h('h3', {}, kind === 'avatar' ? 'Ajustar foto' : 'Ajustar capa'),
+      h('p', { class: 'muted small', style: 'margin:0 0 10px' }, 'Arraste para enquadrar e use o zoom (ou a rodinha do mouse).'),
+      stage,
+      h('div', { class: 'crop-zoom' }, btn('−', 'crop-step', () => setZoom(zoom - 0.2)), slider, btn('+', 'crop-step', () => setZoom(zoom + 0.2))),
+      h('div', { class: 'actions', style: 'justify-content:flex-end;margin:14px 0 0' }, btn('Cancelar', 'btn', () => done(null)), btn('Aplicar', 'btn primary', apply)),
+    );
+    const overlay = h('div', { class: 'crop-overlay', onmousedown: (e) => e.target === overlay && done(null) }, box);
+    document.body.append(overlay);
+    draw();
+  });
+}
+
 /** Troca a foto de perfil (kind = avatar) ou a capa (kind = banner) da pessoa. */
 async function changeImageFlow(u, kind, after) {
-  const file = await pickImage();
+  let file = await pickImage();
   if (!file) return;
   if (!file.type.startsWith('image/') || file.type === 'image/svg+xml') return toast('Escolha uma imagem PNG, JPG, GIF ou WEBP.', true);
   if (file.size > 10 * 1024 * 1024) return toast('Imagem grande demais (máximo 10 MB).', true);
-  const url = await readAsDataUrl(file);
+  let url = await readAsDataUrl(file);
   const avatar = kind === 'avatar';
+  // GIF fica como veio (recortar tiraria a animação), igual ao app.
+  if (file.type !== 'image/gif') {
+    const cropped = await cropImage(url, kind);
+    if (!cropped) return;
+    file = cropped.file;
+    url = cropped.url;
+  }
   const v = await ask({
     title: avatar ? `Nova foto de ${u.displayName || u.username}` : `Nova capa de ${u.displayName || u.username}`,
     message: 'A pessoa vê a troca na hora, e fica no Registro.',
