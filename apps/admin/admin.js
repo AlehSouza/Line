@@ -939,32 +939,41 @@ function reportItem(r, showTarget = false) {
 /** Escolhe uma imagem do computador. */
 function pickImage() {
   return new Promise((resolve) => {
-    const input = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/gif,image/webp' });
-    input.addEventListener('change', () => resolve(input.files?.[0] || null));
+    const input = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/gif,image/webp', style: 'display:none' });
+    input.addEventListener('change', () => {
+      resolve(input.files?.[0] || null);
+      input.remove();
+    });
+    document.body.append(input);
     input.click();
   });
 }
 
-function imageSize(file) {
+/** A imagem como data: (o backoffice só aceita imagens data: ou do Line, não blob:). */
+function readAsDataUrl(file) {
   return new Promise((resolve) => {
+    const r = new window.FileReader();
+    r.onload = () => resolve(String(r.result || ''));
+    r.onerror = () => resolve('');
+    r.readAsDataURL(file);
+  });
+}
+
+function imageSize(url) {
+  return new Promise((resolve) => {
+    if (!url) return resolve(null);
     const img = document.createElement('img');
-    const url = URL.createObjectURL(file);
-    img.onload = () => {
-      resolve({ w: img.naturalWidth, h: img.naturalHeight });
-      URL.revokeObjectURL(url);
-    };
-    img.onerror = () => {
-      resolve(null);
-      URL.revokeObjectURL(url);
-    };
+    img.onload = () => resolve({ w: img.naturalWidth, h: img.naturalHeight });
+    img.onerror = () => resolve(null);
     img.src = url;
   });
 }
 
 /** Envia a imagem como o próprio admin (mesmo envio do app) e devolve o id. */
-async function uploadImage(file) {
-  const dims = await imageSize(file);
-  const res = await fetch(`${LOCAL ? '' : FILES}/api/attachments`, {
+async function uploadImage(file, url) {
+  const dims = await imageSize(url);
+  // Pelo /api/admin: é a única parte da API que o backoffice deixa passar.
+  const res = await fetch('/api/admin/uploads', {
     method: 'POST',
     headers: {
       authorization: `Bearer ${token}`,
@@ -985,7 +994,7 @@ async function changeImageFlow(u, kind, after) {
   if (!file) return;
   if (!file.type.startsWith('image/') || file.type === 'image/svg+xml') return toast('Escolha uma imagem PNG, JPG, GIF ou WEBP.', true);
   if (file.size > 10 * 1024 * 1024) return toast('Imagem grande demais (máximo 10 MB).', true);
-  const url = URL.createObjectURL(file);
+  const url = await readAsDataUrl(file);
   const avatar = kind === 'avatar';
   const v = await ask({
     title: avatar ? `Nova foto de ${u.displayName || u.username}` : `Nova capa de ${u.displayName || u.username}`,
@@ -997,11 +1006,10 @@ async function changeImageFlow(u, kind, after) {
       u.official ? null : { name: 'notify', label: 'Avisar a pessoa pela conta oficial do Line', checkbox: true, value: true },
     ].filter(Boolean),
   });
-  URL.revokeObjectURL(url);
   if (!v) return;
   toast('Enviando a imagem…');
   await act(async () => {
-    const id = await uploadImage(file);
+    const id = await uploadImage(file, url);
     await api('PATCH', `/admin/users/${u.id}/profile`, { [avatar ? 'avatarId' : 'bannerId']: id, reason: v.reason.trim(), notify: !!v.notify });
   }, avatar ? 'Foto trocada.' : 'Capa trocada.').then((ok) => ok && after?.());
 }
@@ -1195,7 +1203,9 @@ const EMAIL_TEMPLATES = [
       'Hoje algumas pessoas que usam o Line no computador deram de cara com uma tela escrita "This page couldn\'t load" logo depois de entrar na conta. O problema veio nas versões 0.1.581 e 0.1.582 do app e já foi corrigido na versão 0.1.584.\n\n' +
       'Na maioria dos casos você não precisa fazer nada: é só abrir o Line, que ele se atualiza sozinho para a versão nova.\n\n' +
       'Se o Windows barrar a atualização (com um aviso do Controle Inteligente de Aplicativos ou uma mensagem de "Acesso negado"), baixe o instalador pelo botão abaixo e instale por cima do que você já tem. Sua conta, suas conversas e seus servidores continuam do mesmo jeito.\n\n' +
-      'Desculpa pelo susto, e obrigado por usar o Line!\n' +
+      'Lamentamos muito que isso tenha acontecido. O Line é uma plataforma totalmente independente, feita por uma equipe pequena, e estamos trabalhando todos os dias para entregar o melhor serviço possível. Um erro desses atrapalha justamente quem confia na gente, e vamos redobrar o cuidado com cada versão antes de ela chegar até você.\n\n' +
+      'Se alguma coisa ainda não estiver funcionando, é só usar o botão "Reportar" dentro do app. Lemos tudo e respondemos o mais rápido que conseguimos.\n\n' +
+      'Obrigado pela paciência e por fazer parte do Line!\n' +
       'Equipe Line',
     buttonLabel: 'Baixar o Line atualizado',
     buttonUrl: 'https://useline.tech/updates/latest/Line-windows-setup.exe',
@@ -1572,6 +1582,8 @@ async function userPage(id) {
         'div',
         { class: 'actions', style: 'margin:0' },
         h('button', { class: 'btn primary', onclick: () => editProfileFlow(u, reload) }, 'Editar perfil'),
+        h('button', { class: 'btn', onclick: () => changeImageFlow(u, 'avatar', reload) }, 'Trocar foto'),
+        h('button', { class: 'btn', onclick: () => changeImageFlow(u, 'banner', reload) }, u.bannerUrl ? 'Trocar capa' : 'Pôr capa'),
         h('button', { class: 'btn', onclick: () => officialMessageFlow([u]) }, 'Mensagem oficial'),
         isBanned
           ? h('button', { class: 'btn', onclick: async () => (await act(() => api('DELETE', `/admin/users/${id}/ban`), 'Suspensão removida.')) && reload() }, 'Remover suspensão')
