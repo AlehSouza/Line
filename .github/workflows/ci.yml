@@ -191,45 +191,12 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  macos:
-    name: App macOS (Tauri, universal)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - name: Versão do build e assinatura do atualizador
-        env:
-          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
-        run: echo "{\"version\":\"0.1.${{ github.run_number }}\",\"bundle\":{\"createUpdaterArtifacts\":$HAS_KEY}}" > apps/desktop/src-tauri/ci.conf.json
-      # Um app só que roda em Mac com Apple Silicon (M1+) e Intel.
-      - run: npm run dist:mac -w @line/desktop -- --config src-tauri/ci.conf.json
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Line-macos
-          path: |
-            target/universal-apple-darwin/release/bundle/dmg/*.dmg
-            target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz
-            target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
-          if-no-files-found: error
-          retention-days: 1
-
   release:
     name: Publicar download
     # Só na branch principal: cada push vira uma release com os dois instaladores.
-    # O macOS é opcional: se ele falhar, Windows e Linux saem do mesmo jeito.
+    # Sem build do macOS por enquanto: só Windows e Linux.
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.server.result == 'success' && needs.windows.result == 'success' && needs.linux.result == 'success' }}
-    needs: [server, windows, linux, macos]
+    needs: [server, windows, linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -260,13 +227,12 @@ jobs:
 
           - **Windows**: baixe o \`.exe\` e execute (instala só para o seu usuário).
           - **Linux**: \`.deb\` (Debian/Ubuntu: \`sudo apt install ./Line_*_amd64.deb\`), \`.rpm\` (Fedora: \`sudo dnf install ./Line-*.rpm\`) ou \`.AppImage\` (qualquer distro: \`chmod +x\` e abrir).
-          - **macOS**: baixe o \`.dmg\`, arraste o Line para Aplicativos e, na primeira vez, clique com o botão direito em Abrir (o app ainda não é assinado pela Apple)."
 
   updates:
     name: Publicar atualização do app (VPS)
-    # O macOS é opcional: se ele falhar, a atualização do Windows/Linux e o app web saem do mesmo jeito.
+    # Sem build do macOS por enquanto: só Windows, Linux e o app web.
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.server.result == 'success' && needs.windows.result == 'success' && needs.linux.result == 'success' }}
-    needs: [server, windows, linux, macos]
+    needs: [server, windows, linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -278,11 +244,6 @@ jobs:
         with:
           name: Line-linux
           path: linux
-      - uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          name: Line-macos
-          path: mac
       - uses: actions/download-artifact@v4
         with:
           name: Line-web
