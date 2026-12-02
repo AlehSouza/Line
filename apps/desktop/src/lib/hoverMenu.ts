@@ -8,6 +8,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
  * voltar ao item ou entrar no submenu (que fica dentro do mesmo elemento), o
  * fechamento é cancelado.
  */
+// No celular o toque também manda "mouse entrou" logo antes do clique: o submenu abriria
+// e o clique fecharia na hora. Logo depois de um toque, só o clique conta.
+let lastTouch = 0;
+if (typeof document !== 'undefined')
+  document.addEventListener('touchstart', () => (lastTouch = Date.now()), { passive: true, capture: true });
+export const fromTouch = () => Date.now() - lastTouch < 1000;
+
 export function useHoverSubmenu(closeDelay = 400) {
   const [open, setOpenState] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -22,8 +29,9 @@ export function useHoverSubmenu(closeDelay = 400) {
     },
     [cancel],
   );
-  const onMouseEnter = useCallback(() => setOpen(true), [setOpen]);
+  const onMouseEnter = useCallback(() => !fromTouch() && setOpen(true), [setOpen]);
   const onMouseLeave = useCallback(() => {
+    if (fromTouch()) return;
     cancel();
     timer.current = setTimeout(() => {
       timer.current = null;

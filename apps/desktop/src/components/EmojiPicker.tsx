@@ -5,9 +5,9 @@ import { createPortal } from 'react-dom';
 import * as L from 'lucide-react';
 import { cx, Icons } from './ui';
 
-/** [emoji, nome em PT-BR, palavras-chave separadas por espaço] */
-type EmojiRow = [string, string, string];
-type EmojiGroup = { id: string; name: string; emojis: EmojiRow[] };
+/** [emoji, nome em PT-BR, palavras-chave, códigos (:chave: :key:...) e palavras em inglês, separados por espaço] */
+export type EmojiRow = [string, string, string, string?, string?];
+export type EmojiGroup = { id: string; name: string; emojis: EmojiRow[] };
 
 /** Fonte para os emojis ficarem coloridos em qualquer sistema. */
 export const EMOJI_FONT = '"Twemoji Country Flags", "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", "Twemoji Mozilla", sans-serif';
@@ -33,6 +33,12 @@ function readCached(): EmojiGroup[] | null {
     /* cache ruim ou sem armazenamento: busca de novo */
   }
   return memory;
+}
+
+/** Lista de emojis (do cache na hora, conferindo a versão atual em paralelo). */
+export function loadEmojis(): { now: EmojiGroup[] | null; fresh: Promise<EmojiGroup[]> } {
+  const now = readCached();
+  return { now, fresh: revalidate() };
 }
 
 function revalidate(): Promise<EmojiGroup[]> {
@@ -75,7 +81,7 @@ const TONE_NAMES = ['Padrão', 'Pele clara', 'Pele morena clara', 'Pele morena',
 const MOD_BASE = /\p{Emoji_Modifier_Base}/u;
 const MODIFIERS = /\p{Emoji_Modifier}/gu;
 
-function readTone(): string {
+export function readTone(): string {
   try {
     const v = localStorage.getItem(TONE_KEY) ?? '';
     return TONES.includes(v) ? v : '';
@@ -85,7 +91,7 @@ function readTone(): string {
 }
 
 /** Tira o tom de pele (para achar o nome do emoji e guardar nos Recentes). */
-const baseEmoji = (e: string) => e.replace(MODIFIERS, '');
+export const baseEmoji = (e: string) => e.replace(MODIFIERS, '');
 
 /** Aplica o tom de pele nos emojis que aceitam (pessoas, mãos...). Famílias ficam como estão. */
 export function withTone(emoji: string, tone: string): string {
@@ -261,7 +267,7 @@ export function EmojiPicker({
     for (const g of groups)
       for (const row of g.emojis) {
         const name = norm(row[1]);
-        const all = `${name} ${norm(row[2])}`;
+        const all = `${name} ${norm(row[2])} ${(row[3] ?? '').replace(/_/g, ' ')} ${row[4] ?? ''}`;
         if (!words.every((w) => all.includes(w))) continue;
         out.push({ row, score: name.startsWith(words[0]!) ? 0 : name.includes(words[0]!) ? 1 : 2 });
       }

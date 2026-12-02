@@ -353,7 +353,7 @@ function ScreenMenu({ userId }: { userId: string }) {
         }}
         className={cx(
           'absolute right-2 bottom-2 z-20 items-center justify-center rounded-full bg-black/70 p-1.5 text-white hover:bg-black/90',
-          pos ? 'flex' : 'hidden group-hover:flex',
+          pos ? 'flex' : 'hidden group-hover:flex max-md:flex',
         )}
       >
         <Icons.More size={18} />
@@ -362,7 +362,7 @@ function ScreenMenu({ userId }: { userId: string }) {
         <div
           ref={box}
           style={pos}
-          className="fixed z-50 w-56 cursor-default space-y-0.5 rounded-lg border border-edge bg-rail p-1.5 text-sm shadow-2xl"
+          className="line-sheet fixed z-50 w-56 cursor-default space-y-0.5 rounded-lg border border-edge bg-rail p-1.5 text-sm shadow-2xl"
         >
           <MenuItem onClick={() => toggleScreenMute(userId)} check={muted}>
             Silenciar
@@ -1259,7 +1259,7 @@ export function MiniStream({ viewingChannelId }: { viewingChannelId: string | nu
           e.stopPropagation();
           setClosed(state.screenStreamId ?? null);
         }}
-        className="absolute top-2 right-2 hidden rounded-md bg-black/60 p-1 text-white hover:bg-black/80 group-hover:block"
+        className="absolute top-2 right-2 hidden rounded-md bg-black/60 p-1 text-white hover:bg-black/80 group-hover:block max-md:block"
       >
         <Icons.X size={14} />
       </button>

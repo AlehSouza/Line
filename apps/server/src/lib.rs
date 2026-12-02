@@ -5,6 +5,8 @@
 pub mod activity;
 pub mod admin;
 pub mod auth;
+pub mod blocklist;
+pub mod clients;
 pub mod captcha;
 pub mod db;
 pub mod embeds;
@@ -46,6 +48,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Estado compartilhado por todas as rotas e conexões.
 pub struct App {
     pub store: store::Store,
+    /// Termos proibidos do painel admin (em memória; ver blocklist.rs).
+    pub blocklist: blocklist::Blocklist,
     pub tokens: auth::Tokens,
     /// Chave dos links assinados de mídia sensível (derivada do segredo do JWT).
     pub media_key: Vec<u8>,
@@ -336,7 +340,10 @@ pub fn build(
             .collect(),
         admin_requests: captcha::SignupLimiter::with(600, std::time::Duration::from_secs(10 * 60)),
         report_requests: captcha::SignupLimiter::with(10, std::time::Duration::from_secs(60 * 60)),
+        blocklist: blocklist::Blocklist::default(),
     });
+    let terms = app.store.q().blocked_term_pairs();
+    app.blocklist.load(terms);
     // Servidores antigos ganham a categoria "Notas e Atualizações".
     app.store.q().ensure_all_base_channels();
     let _ = cell.set(app.clone());

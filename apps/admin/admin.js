@@ -5,8 +5,10 @@
 
 const TOKEN_KEY = 'line.admin.token';
 const $ = (sel) => document.querySelector(sel);
+/** Rodando no PC (node apps/admin/dev.mjs): a API vai para o useline.tech pelo próprio dev.mjs. */
+const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
 /** Arquivos (fotos, prints) ficam no domínio principal (/api/attachments/...). */
-const FILES = location.hostname.startsWith('backoffice.') ? `${location.protocol}//${location.host.slice(11)}` : '';
+const FILES = LOCAL ? 'https://useline.tech' : location.hostname.startsWith('backoffice.') ? `${location.protocol}//${location.host.slice(11)}` : '';
 
 // ---------- utilidades ----------
 
@@ -109,30 +111,33 @@ function toast(text, err = false) {
 }
 
 /** Confirmação no estilo do Line (sem confirm() do navegador). Devolve os valores dos campos ou null. */
-function ask({ title, message, confirm = 'Confirmar', danger = false, fields = [] }) {
+function ask({ title, message, confirm = 'Confirmar', danger = false, fields = [], wide = false }) {
   return new Promise((resolve) => {
     const box = $('#dialog');
-    const inputs = fields.map((f) =>
-      f.options
-        ? h('select', { name: f.name }, f.options.map((o) => h('option', { value: o.value, selected: o.value === f.value }, o.label)))
-        : f.multiline
-          ? h('textarea', { name: f.name, rows: 3, placeholder: f.placeholder || '', maxlength: 1000 })
-          : h('input', { name: f.name, placeholder: f.placeholder || '', value: f.value || '' }),
-    );
+    const inputs = fields.map((f) => {
+      if (f.options) return h('select', { name: f.name }, f.options.map((o) => h('option', { value: o.value, selected: o.value === f.value }, o.label)));
+      if (f.checkbox) return h('input', { type: 'checkbox', name: f.name, checked: !!f.value });
+      if (f.multiline) {
+        const t = h('textarea', { name: f.name, rows: 3, placeholder: f.placeholder || '', maxlength: f.max || 1000 });
+        t.value = f.value || '';
+        return t;
+      }
+      return h('input', { name: f.name, placeholder: f.placeholder || '', value: f.value || '', maxlength: f.max || null });
+    });
     const done = (ok) => {
       box.hidden = true;
       box.replaceChildren();
       document.removeEventListener('keydown', onKey);
-      resolve(ok ? Object.fromEntries(inputs.map((i) => [i.name, i.value])) : null);
+      resolve(ok ? Object.fromEntries(inputs.map((i) => [i.name, i.type === 'checkbox' ? i.checked : i.value])) : null);
     };
     const onKey = (e) => e.key === 'Escape' && done(false);
     document.addEventListener('keydown', onKey);
     const card = h(
       'div',
-      { class: 'dialog-card' },
+      { class: wide ? 'dialog-card wide' : 'dialog-card' },
       h('h3', {}, title),
       message && h('p', { class: 'muted', style: 'margin:0' }, message),
-      fields.map((f, i) => h('label', {}, f.label, inputs[i])),
+      fields.map((f, i) => (f.checkbox ? h('label', { class: 'check' }, inputs[i], h('span', {}, f.label, f.hint ? h('small', {}, f.hint) : null)) : h('label', {}, f.label, inputs[i], f.hint ? h('small', { class: 'hint' }, f.hint) : null))),
       h(
         'div',
         { class: 'buttons' },
@@ -224,166 +229,501 @@ async function boot() {
   }
   $('#shell').hidden = false;
   route();
+  // Contadores do menu (denúncias e relatos abertos) ficam sempre em dia.
+  refreshBadges();
+  setInterval(refreshBadges, 60000);
 }
 
-// ---------- navegação ----------
+async function refreshBadges() {
+  try {
+    const s = await api('GET', '/admin/stats');
+    setBadges(s.reports.open, s.reports.feedbackOpen);
+  } catch {
+    /* tenta de novo depois */
+  }
+}
 
-const pages = { overview, users, servers, reports: () => reportsPage('reports'), feedback: () => reportsPage('feedback'), admins, log };
+// ---------- navegação (sem recarregar a página) ----------
+// Endereços: #overview, #metric/messages, #users, #users/<id>, #servers, #servers/<id>, #reports...
+
+let navSeq = 0;
+let pageTimer = null;
+/** A página que pediu os dados ainda é a que está na tela? (evita resposta atrasada por cima de outra página) */
+const alive = (seq) => seq === navSeq;
+const go = (path) => {
+  if (location.hash.slice(1) === path) route();
+  else location.hash = path;
+};
+const openUser = (id) => id && go(`users/${id}`);
+const openServer = (id) => id && go(`servers/${id}`);
+
+function parseHash() {
+  const [path, query = ''] = location.hash.slice(1).split('?');
+  return { parts: (path || 'overview').split('/'), params: new URLSearchParams(query) };
+}
 
 function route() {
-  const page = location.hash.slice(1) || 'overview';
-  for (const a of document.querySelectorAll('#nav a')) a.classList.toggle('active', a.dataset.page === page);
-  closeDrawer();
+  navSeq++;
+  clearInterval(pageTimer);
+  pageTimer = null;
+  hideTip();
+  closePalette();
+  const { parts, params } = parseHash();
+  const [page, id] = parts;
+  const section = page === 'metric' ? 'overview' : page;
+  for (const a of document.querySelectorAll('#nav a')) a.classList.toggle('active', a.dataset.page === section);
+  $('#main').scrollTop = 0;
+  if (page === 'users' && id) return userPage(decodeURIComponent(id));
+  if (page === 'servers' && id) return serverPage(decodeURIComponent(id));
+  if (page === 'metric' && id) return metricPage(id, Number(params.get('days')) || 30);
+  if (page === 'users') return users(params.get('tab') || 'all');
+  const pages = { overview, servers, reports: () => reportsPage('reports'), feedback: () => reportsPage('feedback'), blocklist: blocklistPage, admins, log };
   (pages[page] || overview)();
 }
 window.addEventListener('hashchange', route);
-for (const a of document.querySelectorAll('#nav a')) a.addEventListener('click', () => (location.hash = a.dataset.page));
+for (const a of document.querySelectorAll('#nav a')) a.addEventListener('click', () => go(a.dataset.page));
 
+/** Troca o conteúdo com uma transição curta. `quiet` = atualização automática (sem animação, mantém a rolagem). */
 function render(...nodes) {
-  $('#main').replaceChildren(...nodes);
+  const main = $('#main');
+  main.classList.remove('page-in');
+  main.replaceChildren(...nodes.flat(Infinity).filter((n) => n !== null && n !== undefined && n !== false));
+  void main.offsetWidth;
+  main.classList.add('page-in');
 }
-function loading() {
-  render(h('p', { class: 'muted' }, 'Carregando…'));
-}
-
-// ---------- visão geral ----------
-
-/** Último backup: atrasado (mais de 36 h) ou com erro aparece em vermelho. */
-function backupTile(b) {
-  if (!b) return tile('Backup', '—', h('span', { class: 'error' }, 'nunca rodou'));
-  const at = new Date(b.at);
-  const late = Date.now() - at.getTime() > 36 * 3600 * 1000;
-  const when = at.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
-  if (!b.ok) return tile('Backup', 'Falhou', h('span', { class: 'error' }, `${when} · ${b.error || 'erro'}`));
-  const where = b.offsite === 'ok' ? 'na VPS e fora dela' : 'só na VPS';
-  return tile('Backup', late ? 'Atrasado' : 'OK', h('span', late ? { class: 'error' } : {}, `${when} · ${bytes(b.bytes || 0)} · ${where}`));
+function renderQuiet(...nodes) {
+  const main = $('#main');
+  const top = main.scrollTop;
+  main.replaceChildren(...nodes.flat(Infinity).filter((n) => n !== null && n !== undefined && n !== false));
+  main.scrollTop = top;
 }
 
-function tile(label, value, sub) {
-  return h('div', { class: 'tile' }, h('div', { class: 'label' }, label), h('div', { class: 'value' }, value), sub && h('div', { class: 'sub' }, sub));
+/** Esqueleto piscando enquanto os dados chegam. */
+function loading(kind = 'page') {
+  const sk = (cls) => h('div', { class: `sk ${cls}` });
+  if (kind === 'profile') return render(sk('sk-line short'), sk('sk-hero'), h('div', { class: 'tiles' }, Array.from({ length: 6 }, () => sk('sk-tile'))), sk('sk-card'));
+  render(sk('sk-line'), h('div', { class: 'tiles' }, Array.from({ length: 8 }, () => sk('sk-tile'))), h('div', { class: 'grid2' }, sk('sk-card'), sk('sk-card')));
 }
 
-/** Gráfico de barras dos últimos 30 dias (SVG). */
-function chart(series) {
+function back(to, label) {
+  return h('button', { class: 'back', onclick: () => (lastPath ? history.back() : go(to)) }, '← ', label);
+}
+// Para o "voltar": se a pessoa chegou aqui navegando no painel, volta para onde estava.
+let lastPath = '';
+window.addEventListener('hashchange', (e) => {
+  lastPath = new URL(e.oldURL).hash;
+});
+
+// ---------- dica flutuante dos gráficos ----------
+
+const tip = h('div', { class: 'tip', hidden: true });
+document.body.append(tip);
+function showTip(e, text) {
+  tip.textContent = text;
+  tip.hidden = false;
+  const r = tip.getBoundingClientRect();
+  let x = e.clientX + 14;
+  let y = e.clientY - r.height - 10;
+  if (x + r.width > innerWidth - 8) x = e.clientX - r.width - 14;
+  if (y < 8) y = e.clientY + 16;
+  tip.style.left = `${Math.max(8, x)}px`;
+  tip.style.top = `${y}px`;
+}
+function hideTip() {
+  tip.hidden = true;
+}
+
+// ---------- gráficos (SVG feito à mão, sem biblioteca) ----------
+
+const SVG = 'http://www.w3.org/2000/svg';
+function s(tag, attrs, ...children) {
+  const el = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v !== null && v !== undefined) el.setAttribute(k, String(v));
+  el.append(...children);
+  return el;
+}
+const WEEK = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
+const WD = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+function dayShort(iso) {
+  const [, m, d] = iso.split('-');
+  return `${d}/${m}`;
+}
+function dayLong(iso) {
+  const [y, m, d] = iso.split('-').map(Number);
+  return `${WEEK[new Date(y, m - 1, d).getDay()]}, ${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}`;
+}
+
+/** Barras por dia com dica ao passar o mouse e animação de entrada. */
+function barChart(series, { unit = '', height = 130, fmt = num, animate = true } = {}) {
+  if (!series?.length) return h('p', { class: 'muted' }, 'Sem dados.');
   const W = 600;
-  const H = 120;
-  const pad = 16;
+  const H = 100;
   const max = Math.max(1, ...series.map((d) => d.count));
   const bw = W / series.length;
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-  svg.setAttribute('preserveAspectRatio', 'none');
-  svg.setAttribute('class', 'chart');
+  const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', class: animate ? 'chart grow' : 'chart', style: `height:${height}px` });
+  for (const f of [0.25, 0.5, 0.75]) svg.append(s('line', { x1: 0, x2: W, y1: H - H * f, y2: H - H * f, class: 'gridline' }));
   series.forEach((d, i) => {
-    const bh = Math.max(d.count ? 2 : 0, ((H - pad) * d.count) / max);
-    const r = document.createElementNS(ns, 'rect');
-    r.setAttribute('x', String(i * bw + 1));
-    r.setAttribute('y', String(H - pad - bh));
-    r.setAttribute('width', String(Math.max(1, bw - 2)));
-    r.setAttribute('height', String(bh));
-    r.setAttribute('rx', '2');
-    const t = document.createElementNS(ns, 'title');
-    const [y, m, dd] = d.date.split('-');
-    t.textContent = `${dd}/${m}/${y}: ${num(d.count)}`;
-    r.append(t);
-    svg.append(r);
+    const bh = d.count ? Math.max(1.5, ((H - 4) * d.count) / max) : 0;
+    const bar = s('rect', { x: i * bw + bw * 0.14, y: H - bh, width: Math.max(1, bw * 0.72), height: bh, class: 'bar', style: `animation-delay:${Math.min(i * 10, 400)}ms` });
+    const hit = s('rect', { x: i * bw, y: 0, width: bw, height: H, class: 'hit' });
+    hit.addEventListener('mousemove', (e) => {
+      bar.classList.add('on');
+      showTip(e, `${dayLong(d.date)}\n${fmt(d.count)}${unit ? ` ${unit}` : ''}`);
+    });
+    hit.addEventListener('mouseleave', () => {
+      bar.classList.remove('on');
+      hideTip();
+    });
+    svg.append(bar, hit);
   });
-  for (const i of [0, series.length - 1]) {
-    const t = document.createElementNS(ns, 'text');
-    const [, m, dd] = series[i].date.split('-');
-    t.textContent = `${dd}/${m}`;
-    t.setAttribute('x', String(i === 0 ? 0 : W));
-    t.setAttribute('y', String(H - 2));
-    t.setAttribute('text-anchor', i === 0 ? 'start' : 'end');
-    t.setAttribute('class', 'axis');
-    svg.append(t);
-  }
-  return svg;
+  const marks = [...new Set([0, Math.floor((series.length - 1) / 2), series.length - 1])];
+  return h('div', { class: 'chart-box' }, svg, h('div', { class: 'axis' }, marks.map((i) => h('span', {}, dayShort(series[i].date)))));
 }
 
-function chartCard(title, series) {
-  const total = series.reduce((a, d) => a + d.count, 0);
-  return h('div', { class: 'card' }, h('h3', {}, title, h('span', {}, `${num(total)} em 30 dias`)), chart(series));
+/** Linha pequena dentro dos cartões. */
+function spark(values) {
+  if (!values?.length) return null;
+  const W = 100;
+  const H = 28;
+  const max = Math.max(1, ...values);
+  const step = W / Math.max(1, values.length - 1);
+  const pts = values.map((v, i) => `${(i * step).toFixed(2)},${(H - 2 - ((H - 5) * v) / max).toFixed(2)}`);
+  return s('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', class: 'spark' }, s('path', { d: `M0,${H} L${pts.join(' L')} L${W},${H} Z`, class: 'area' }), s('polyline', { points: pts.join(' '), class: 'line' }));
 }
 
-async function overview() {
-  loading();
-  let s;
-  try {
-    s = await api('GET', '/admin/stats');
-  } catch (e) {
-    return render(h('p', { class: 'error' }, e.message));
+/** Mapa de calor: dia da semana x hora (horário de Brasília). */
+function heatmap(grid, unit = 'mensagens') {
+  if (!grid) return null;
+  const max = Math.max(1, ...grid.flat());
+  const box = h('div', { class: 'heat' });
+  box.append(h('span'));
+  for (let hr = 0; hr < 24; hr++) box.append(h('span', { class: 'heat-h' }, hr % 6 === 0 ? `${hr}h` : ''));
+  for (const wd of [1, 2, 3, 4, 5, 6, 0]) {
+    box.append(h('span', { class: 'heat-l' }, WD[wd]));
+    for (let hr = 0; hr < 24; hr++) {
+      const v = grid[wd]?.[hr] || 0;
+      const c = h('span', { class: 'heat-c', style: `--a:${v ? (0.18 + (0.82 * v) / max).toFixed(2) : 0}` });
+      c.addEventListener('mousemove', (e) => showTip(e, `${WEEK[wd]}, ${hr}h às ${hr + 1}h\n${num(v)} ${unit}`));
+      c.addEventListener('mouseleave', hideTip);
+      box.append(c);
+    }
   }
-  setBadges(s.reports.open, s.reports.feedbackOpen);
-  const live = s.liveCalls.length
-    ? s.liveCalls.map((c) =>
-        h(
-          'div',
-          { class: 'row' },
-          h('div', {}, h('b', {}, c.serverName ? `${c.serverName} · ${c.channelName || 'voz'}` : 'Chamada privada'), h('div', { class: 'muted small' }, c.users.map((u) => u.displayName).join(', '))),
-          h('span', { class: 'pill green' }, `${c.users.length} na chamada`),
-        ),
-      )
-    : [h('p', { class: 'muted' }, 'Ninguém em chamada agora.')];
-  render(
-    h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'Visão geral'), h('span', { class: 'muted' }, `Servidor v${s.version} · atualizado ${new Date().toLocaleTimeString('pt-BR')}`)), h('button', { class: 'btn', onclick: overview }, 'Atualizar')),
-    h(
-      'div',
-      { class: 'tiles' },
-      tile('Membros', num(s.users.total), h('span', {}, h('b', {}, `+${num(s.users.today)}`), ` hoje · +${num(s.users.week)} na semana`)),
-      tile('Online agora', num(s.online), `${num(s.inCall)} em chamada`),
-      tile('Ativos (7 dias)', num(s.users.activeWeek), 'mandaram mensagem'),
-      tile('Servidores', num(s.servers.total), `${num(s.servers.public)} públicos · +${num(s.servers.week)} na semana`),
-      tile('Mensagens', num(s.messages.total), `${num(s.messages.today)} nas últimas 24 h`),
-      tile('Chamadas', num(s.calls.total), `${num(s.calls.today)} nas últimas 24 h`),
-      tile('Bot de música', num(s.music.total), `${num(s.musicPlaying)} tocando agora · ${num(s.music.servers)} servidores`),
-      tile('Anexos', num(s.attachments.total), bytes(s.attachments.bytes)),
-      tile('Denúncias abertas', num(s.reports.open), h('a', { href: '#reports' }, 'ver denúncias')),
-      tile('Bugs e melhorias', num(s.reports.feedbackOpen), h('a', { href: '#feedback' }, 'ver relatos')),
-      tile('Suspensos', num(s.users.banned), `${num(s.users.google)} contas com Google`),
-      backupTile(s.backup),
-    ),
-    h('h2', {}, 'Últimos 30 dias'),
-    h('div', { class: 'grid2' }, chartCard('Membros novos por dia', s.series.signups), chartCard('Mensagens por dia', s.series.messages), chartCard('Entradas em chamadas por dia', s.series.calls), chartCard('Músicas pedidas por dia', s.series.music)),
-    h('h2', {}, 'Agora'),
-    h(
-      'div',
-      { class: 'grid2' },
-      h('div', { class: 'card' }, h('h3', {}, 'Chamadas ao vivo'), ...live),
+  return box;
+}
+
+/** Barras horizontais de divisão (ex.: Google x senha). */
+function bars(items, fmt = num) {
+  if (!items?.length) return null;
+  const max = Math.max(1, ...items.map((i) => i.value || 0));
+  return h(
+    'div',
+    { class: 'bars' },
+    items.map((i) =>
       h(
         'div',
-        { class: 'card' },
-        h('h3', {}, 'Membros mais novos'),
-        ...s.recentUsers.map((u) => h('div', { class: 'row click', style: 'cursor:pointer', onclick: () => openUser(u.id) }, who(u), h('span', { class: 'muted small' }, ago(u.createdAt)))),
-      ),
-      h(
-        'div',
-        { class: 'card' },
-        h('h3', {}, 'Servidores mais ativos', h('span', {}, 'mensagens na semana')),
-        ...(s.topServers.length ? s.topServers.map((sv) => h('div', { class: 'row', style: 'cursor:pointer', onclick: () => openServer(sv.id) }, h('div', {}, h('b', {}, sv.name), h('div', { class: 'muted small' }, `${num(sv.memberCount)} membros`)), h('span', { class: 'pill violet' }, num(sv.messagesWeek)))) : [h('p', { class: 'muted' }, 'Nenhum servidor ainda.')]),
+        { class: 'bars-row' },
+        h('div', { class: 'bars-top' }, h('span', {}, i.label), h('b', {}, fmt(i.value), i.bytes !== undefined ? h('span', { class: 'muted small' }, ` · ${bytes(i.bytes)}`) : null)),
+        h('div', { class: 'bars-track' }, h('div', { class: 'bars-fill', style: `width:${((100 * (i.value || 0)) / max).toFixed(1)}%` })),
       ),
     ),
   );
 }
 
+/** Ranking clicável (pessoas, servidores ou canais) com barra de proporção. */
+function ranked(list) {
+  const fmt = list.unit === 'bytes' ? bytes : num;
+  const items = list.items || [];
+  if (!items.length) return h('p', { class: 'muted' }, 'Nada no período.');
+  const max = Math.max(1, ...items.map((i) => i.n || 0));
+  return h(
+    'div',
+    { class: 'rank' },
+    items.map((it, idx) => {
+      const left =
+        list.kind === 'users'
+          ? who(it)
+          : list.kind === 'servers'
+            ? h('div', { class: 'who' }, avatar(it.name, it.iconUrl, true), h('div', {}, h('b', {}, it.name), it.at ? h('span', {}, ago(it.at)) : null))
+            : h('div', {}, h('b', {}, `# ${it.name}`), h('div', { class: 'muted small' }, it.serverName));
+      const open = list.kind === 'users' ? () => openUser(it.id) : list.kind === 'servers' ? () => openServer(it.id) : () => openServer(it.serverId);
+      return h(
+        'button',
+        { class: 'rank-row', onclick: open },
+        h('span', { class: 'rank-n' }, String(idx + 1)),
+        h('div', { class: 'rank-main' }, left, it.n !== undefined && h('div', { class: 'rank-bar' }, h('i', { style: `width:${((100 * (it.n || 0)) / max).toFixed(1)}%` }))),
+        it.n !== undefined ? h('span', { class: 'rank-v' }, fmt(it.n), list.unit && list.unit !== 'bytes' ? h('small', {}, ` ${list.unit}`) : null) : h('span', { class: 'rank-v muted small' }, it.at ? ago(it.at) : ''),
+      );
+    }),
+  );
+}
+
+/** Número que sobe até o valor (só na primeira vez que a página aparece). */
+function countUp(el, to, fmt = num) {
+  if (!to) return (el.textContent = fmt(to));
+  const t0 = performance.now();
+  const step = (t) => {
+    const p = Math.min(1, (t - t0) / 650);
+    el.textContent = fmt(Math.round(to * (1 - (1 - p) ** 3)));
+    if (p < 1 && el.isConnected) requestAnimationFrame(step);
+  };
+  el.textContent = fmt(0);
+  requestAnimationFrame(step);
+}
+
+/** Variação contra o período anterior. */
+function trend(cur, prev) {
+  if (!cur && !prev) return null;
+  if (!prev) return h('span', { class: 'trend up', title: 'Nada no período anterior' }, 'novo');
+  const p = Math.round((100 * (cur - prev)) / prev);
+  return h('span', { class: p > 0 ? 'trend up' : p < 0 ? 'trend down' : 'trend', title: 'Comparado com o período anterior' }, p > 0 ? `▲ ${p}%` : p < 0 ? `▼ ${-p}%` : '= 0%');
+}
+const sum = (list) => (list || []).reduce((a, d) => a + (d.count || 0), 0);
+/** Últimos 7 dias contra os 7 anteriores de uma série diária. */
+const weekTrend = (series) => (series?.length >= 14 ? trend(sum(series.slice(-7)), sum(series.slice(-14, -7))) : null);
+
+// ---------- visão geral ----------
+
+/** Cartão da visão geral. Com `to`, vira link para os detalhes. */
+function tile({ label, value, sub, to, series, trendEl, animate, fmt = num, tone }) {
+  const v = h('div', { class: 'value' });
+  if (typeof value === 'number') animate ? countUp(v, value, fmt) : (v.textContent = fmt(value));
+  else v.textContent = value;
+  return h(
+    to ? 'a' : 'div',
+    { class: `tile${to ? ' click' : ''}${tone ? ` ${tone}` : ''}`, href: to ? `#${to}` : null },
+    h('div', { class: 'label' }, label, to ? h('span', { class: 'go' }, '→') : null),
+    h('div', { class: 'tile-mid' }, v, trendEl),
+    sub && h('div', { class: 'sub' }, sub),
+    series && spark(series.slice(-14).map((d) => d.count)),
+  );
+}
+
+/** Último backup: atrasado (mais de 36 h) ou com erro aparece em vermelho. */
+function backupTile(b) {
+  if (!b) return tile({ label: 'Backup', value: '—', sub: h('span', { class: 'error' }, 'nunca rodou'), tone: 'warn' });
+  const at = new Date(b.at);
+  const late = Date.now() - at.getTime() > 36 * 3600 * 1000;
+  const when = at.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+  if (!b.ok) return tile({ label: 'Backup', value: 'Falhou', sub: h('span', { class: 'error' }, `${when} · ${b.error || 'erro'}`), tone: 'warn' });
+  const where = b.offsite === 'ok' ? 'na VPS e fora dela' : 'só na VPS';
+  return tile({ label: 'Backup', value: late ? 'Atrasado' : 'OK', sub: h('span', late ? { class: 'error' } : {}, `${when} · ${bytes(b.bytes || 0)} · ${where}`), tone: late ? 'warn' : '' });
+}
+
+function chartCard(title, series, to, unit) {
+  return h(
+    'a',
+    { class: 'card click', href: `#${to}` },
+    h('h3', {}, title, h('span', {}, `${num(sum(series))} em 30 dias `, weekTrend(series))),
+    barChart(series, { unit }),
+  );
+}
+
+/** App, navegador ou celular: online agora e pessoas diferentes nos últimos 30 dias. */
+function clientsCard(s) {
+  const lab = (list, map) => (list || []).map((x) => ({ label: map ? map[x.label] || x.label : x.label, value: x.value }));
+  const nowBy = s.onlineByClient || {};
+  return h(
+    'div',
+    { class: 'grid2' },
+    h(
+      'div',
+      { class: 'card' },
+      h('h3', {}, 'Online agora', h('span', {}, liveDot())),
+      h('div', { class: 'client-now' }, ['desktop', 'web', 'mobile'].map((c) => h('div', {}, h('span', { class: 'client-ico' }, CLIENT_ICON[c]), h('b', {}, num(nowBy[c] || 0)), h('span', { class: 'muted small' }, CLIENT[c])))),
+      h('h3', { style: 'margin-top:16px' }, 'App, navegador ou celular', h('span', {}, 'pessoas em 30 dias')),
+      bars(lab(s.clients.clients, CLIENT)) || h('p', { class: 'muted' }, 'Ainda sem dados: começa a contar quando o servidor novo subir.'),
+    ),
+    h('div', { class: 'card' }, h('h3', {}, 'Sistema', h('span', {}, '30 dias')), bars(lab(s.clients.os)) || h('p', { class: 'muted' }, 'Sem dados ainda.'), s.clients.browsers?.length ? [h('h3', { style: 'margin-top:16px' }, 'Navegador ou app'), bars(lab(s.clients.browsers))] : null),
+    s.clients.versions?.length || s.clients.countries?.length
+      ? h('div', { class: 'card' }, s.clients.versions?.length ? [h('h3', {}, 'Versões do app', h('span', {}, '30 dias')), bars(lab(s.clients.versions))] : null, s.clients.countries?.length ? [h('h3', { style: 'margin-top:16px' }, 'Países'), bars(lab(s.clients.countries))] : null)
+      : null,
+  );
+}
+
+function liveDot() {
+  return h('span', { class: 'live' }, h('i'), 'ao vivo');
+}
+
+async function overview(quiet = false) {
+  const seq = navSeq;
+  if (!quiet) loading();
+  let s;
+  try {
+    s = await api('GET', '/admin/stats');
+  } catch (e) {
+    if (alive(seq) && !quiet) render(h('p', { class: 'error' }, e.message));
+    return;
+  }
+  if (!alive(seq)) return;
+  setBadges(s.reports.open, s.reports.feedbackOpen);
+  const anim = !quiet;
+  const live = s.liveCalls.length
+    ? s.liveCalls.map((c) =>
+        h(
+          'div',
+          { class: 'live-call' },
+          h('div', { class: 'live-top' }, h('b', {}, c.serverName ? `${c.serverName} · ${c.channelName || 'voz'}` : 'Chamada privada'), h('span', { class: 'pill green' }, `${c.users.length} na chamada`)),
+          h('div', { class: 'faces' }, c.users.map((u) => h('button', { class: 'face', title: u.displayName, onclick: () => openUser(u.id) }, avatar(u.displayName, u.avatarUrl)))),
+        ),
+      )
+    : [h('p', { class: 'muted' }, 'Ninguém em chamada agora.')];
+  const view = [
+    h(
+      'div',
+      { class: 'head' },
+      h('div', {}, h('h1', {}, 'Visão geral'), h('span', { class: 'muted' }, liveDot(), ` Servidor v${s.version} · atualiza sozinho a cada 30 s · ${new Date().toLocaleTimeString('pt-BR')}`)),
+      h('div', { class: 'head-actions' }, h('button', { class: 'btn', onclick: () => overview(true) }, 'Atualizar')),
+    ),
+    h(
+      'div',
+      { class: 'tiles' },
+      tile({ label: 'Membros', value: s.users.total, animate: anim, to: 'metric/signups', series: s.series.signups, trendEl: weekTrend(s.series.signups), sub: h('span', {}, h('b', {}, `+${num(s.users.today)}`), ` hoje · +${num(s.users.week)} na semana`) }),
+      tile({ label: 'Online agora', value: s.online, animate: anim, to: 'users?tab=online', sub: `${num(s.inCall)} em chamada` }),
+      tile({ label: 'Ativos (7 dias)', value: s.users.activeWeek, animate: anim, to: 'metric/active', sub: s.users.total ? `${Math.round((100 * s.users.activeWeek) / s.users.total)}% dos membros` : 'mandaram mensagem' }),
+      tile({ label: 'Servidores', value: s.servers.total, animate: anim, to: 'metric/servers', sub: `${num(s.servers.public)} públicos · +${num(s.servers.week)} na semana` }),
+      tile({ label: 'Mensagens', value: s.messages.total, animate: anim, to: 'metric/messages', series: s.series.messages, trendEl: weekTrend(s.series.messages), sub: `${num(s.messages.today)} nas últimas 24 h` }),
+      tile({ label: 'Chamadas', value: s.calls.total, animate: anim, to: 'metric/calls', series: s.series.calls, trendEl: weekTrend(s.series.calls), sub: `${num(s.calls.today)} nas últimas 24 h` }),
+      tile({ label: 'Bot de música', value: s.music.total, animate: anim, to: 'metric/music', series: s.series.music, trendEl: weekTrend(s.series.music), sub: `${num(s.musicPlaying)} tocando agora · ${num(s.music.servers)} servidores` }),
+      tile({ label: 'Anexos', value: s.attachments.total, animate: anim, to: 'metric/attachments', sub: bytes(s.attachments.bytes) }),
+      tile({ label: 'Denúncias abertas', value: s.reports.open, animate: anim, to: 'reports', tone: s.reports.open ? 'alert' : '', series: s.series.reports, sub: `${num(s.reports.total)} no total` }),
+      tile({ label: 'Bugs e melhorias', value: s.reports.feedbackOpen, animate: anim, to: 'feedback', sub: 'relatos abertos' }),
+      tile({ label: 'Suspensos', value: s.users.banned, animate: anim, to: 'users?tab=banned', sub: `${num(s.users.google)} contas com Google` }),
+      backupTile(s.backup),
+    ),
+    h('h2', {}, 'Últimos 30 dias'),
+    h(
+      'div',
+      { class: 'grid2' },
+      chartCard('Membros novos por dia', s.series.signups, 'metric/signups', 'membros novos'),
+      chartCard('Mensagens por dia', s.series.messages, 'metric/messages', 'mensagens'),
+      chartCard('Entradas em chamadas por dia', s.series.calls, 'metric/calls', 'entradas'),
+      chartCard('Músicas pedidas por dia', s.series.music, 'metric/music', 'músicas'),
+    ),
+    s.clients ? h('h2', {}, 'Por onde entram') : null,
+    s.clients ? clientsCard(s) : null,
+    h('h2', {}, 'Agora'),
+    h(
+      'div',
+      { class: 'grid2' },
+      h('div', { class: 'card' }, h('h3', {}, 'Chamadas ao vivo', h('span', {}, liveDot())), ...live),
+      h(
+        'div',
+        { class: 'card' },
+        h('h3', {}, 'Membros mais novos', h('a', { href: '#metric/signups', class: 'more-link' }, 'ver todos →')),
+        ...s.recentUsers.map((u) => h('button', { class: 'row-btn', onclick: () => openUser(u.id) }, who(u), h('span', { class: 'muted small' }, ago(u.createdAt)))),
+      ),
+      h(
+        'div',
+        { class: 'card' },
+        h('h3', {}, 'Servidores mais ativos', h('span', {}, 'mensagens na semana')),
+        ...(s.topServers.length
+          ? s.topServers.map((sv) => h('button', { class: 'row-btn', onclick: () => openServer(sv.id) }, h('div', { class: 'who' }, avatar(sv.name, sv.iconUrl, true), h('div', {}, h('b', {}, sv.name), h('span', {}, `${num(sv.memberCount)} membros`))), h('span', { class: 'pill violet' }, num(sv.messagesWeek))))
+          : [h('p', { class: 'muted' }, 'Nenhum servidor ainda.')]),
+      ),
+    ),
+  ];
+  quiet ? renderQuiet(view) : render(view);
+  if (!pageTimer) pageTimer = setInterval(() => alive(seq) && overview(true), 30000);
+}
+
+/** Bolinha de contagem do menu: círculo perfeito que cresce com mais dígitos (nunca vira pílula). */
+function setBadge(el, n) {
+  el.textContent = n ? (n > 999 ? '999+' : String(n)) : '';
+  const size = !n ? 0 : n < 10 ? 18 : n < 100 ? 22 : n < 1000 ? 28 : 34;
+  el.style.width = el.style.height = el.style.minWidth = el.style.minHeight = `${size}px`;
+}
 function setBadges(reports, feedback) {
-  $('#badge-reports').textContent = reports ? String(reports) : '';
-  $('#badge-feedback').textContent = feedback ? String(feedback) : '';
+  setBadge($('#badge-reports'), reports);
+  setBadge($('#badge-feedback'), feedback);
+}
+
+// ---------- detalhes de um cartão ----------
+
+const METRICS = {
+  signups: { title: 'Membros novos', unit: 'membros novos', heat: 'cadastros', stat: 'signups' },
+  active: { title: 'Pessoas ativas', unit: 'pessoas ativas', heat: 'ações', hint: 'Ativo = mandou mensagem ou entrou numa chamada no dia.' },
+  messages: { title: 'Mensagens', unit: 'mensagens', heat: 'mensagens', stat: 'messages', hint: 'Conversas privadas entram só na contagem: o conteúdo nunca aparece aqui.' },
+  calls: { title: 'Chamadas', unit: 'entradas', heat: 'entradas', stat: 'calls', hint: 'Cada vez que alguém entra num canal de voz ou numa chamada privada.' },
+  music: { title: 'Bot de música', unit: 'músicas', heat: 'músicas', stat: 'music' },
+  servers: { title: 'Servidores', unit: 'servidores criados' },
+  attachments: { title: 'Anexos', unit: 'anexos' },
+  reports: { title: 'Denúncias e relatos', unit: 'denúncias', stat: 'reports' },
+};
+
+async function metricPage(metric, days) {
+  const seq = navSeq;
+  const meta = METRICS[metric] || { title: metric, unit: '' };
+  loading();
+  let d = null;
+  let fallback = false;
+  try {
+    d = await api('GET', `/admin/metrics/${metric}?days=${days}`);
+  } catch {
+    // Servidor ainda sem os detalhes novos: mostra o que a visão geral já tem.
+    try {
+      const st = await api('GET', '/admin/stats');
+      const series = st.series[meta.stat] || [];
+      d = { series, total: sum(series), previous: null, breakdown: [], lists: [], days: 30 };
+      fallback = true;
+    } catch (e) {
+      if (alive(seq)) render(back('overview', 'Visão geral'), h('p', { class: 'error' }, e.message));
+      return;
+    }
+  }
+  if (!alive(seq)) return;
+  const ranges = [7, 30, 90, 365];
+  const totalEl = h('div', { class: 'big' });
+  countUp(totalEl, d.total || 0);
+  const avg = d.series.length ? sum(d.series) / d.series.length : 0;
+  const peak = d.series.reduce((a, x) => (x.count > (a?.count ?? -1) ? x : a), null);
+  render(
+    back('overview', 'Visão geral'),
+    h(
+      'div',
+      { class: 'head' },
+      h('div', {}, h('h1', {}, meta.title), meta.hint && h('span', { class: 'muted' }, meta.hint)),
+      fallback ? null : h('div', { class: 'tabs' }, ranges.map((r) => h('button', { class: r === d.days ? 'on' : '', onclick: () => go(`metric/${metric}?days=${r}`) }, r === 365 ? '1 ano' : `${r} dias`))),
+    ),
+    fallback && h('div', { class: 'notice' }, 'Divisões, rankings e mapa de calor aparecem quando o servidor for atualizado. Por enquanto, os últimos 30 dias da visão geral.'),
+    h(
+      'div',
+      { class: 'card hero-metric' },
+      h(
+        'div',
+        { class: 'metric-head' },
+        h('div', {}, h('div', { class: 'label' }, `${metric === 'active' ? 'Pessoas diferentes' : 'Total'} em ${d.days === 365 ? '1 ano' : `${d.days} dias`}`), h('div', { class: 'big-row' }, totalEl, d.previous !== null && d.previous !== undefined ? trend(d.total, d.previous) : null)),
+        h('div', { class: 'metric-facts' }, h('div', {}, h('span', {}, 'Média por dia'), h('b', {}, avg.toLocaleString('pt-BR', { maximumFractionDigits: 1 }))), peak && h('div', {}, h('span', {}, 'Dia com mais'), h('b', {}, `${dayShort(peak.date)} · ${num(peak.count)}`)), d.previous !== null && d.previous !== undefined ? h('div', {}, h('span', {}, 'Período anterior'), h('b', {}, num(d.previous))) : null),
+      ),
+      barChart(d.series, { unit: meta.unit, height: 180 }),
+    ),
+    d.breakdown?.length || d.heatmap
+      ? h(
+          'div',
+          { class: 'grid2' },
+          d.breakdown?.length ? h('div', { class: 'card' }, h('h3', {}, 'Divisão no período'), bars(d.breakdown)) : null,
+          d.heatmap ? h('div', { class: 'card' }, h('h3', {}, 'Quando acontece', h('span', {}, 'dia da semana x hora')), heatmap(d.heatmap, meta.heat || meta.unit)) : null,
+        )
+      : null,
+    d.lists?.length ? h('div', { class: 'grid2', style: 'margin-top:12px' }, d.lists.map((l) => h('div', { class: 'card' }, h('h3', {}, l.title), ranked(l)))) : null,
+  );
 }
 
 // ---------- listas com busca e "carregar mais" ----------
 
-function listPage({ title, subtitle, tabs, initialTab, placeholder, load, head, row, onRow }) {
+function listPage({ title, subtitle, tabs, initialTab, placeholder, load, head, row, onRow, onTab }) {
   let q = '';
   let tab = initialTab;
   let offset = 0;
+  let seqList = 0;
+  const seq = navSeq;
   const body = h('tbody');
   const more = h('button', { class: 'btn', onclick: () => fetchPage(false) }, 'Carregar mais');
   const empty = h('div', { class: 'empty', hidden: true }, 'Nada encontrado.');
+  const count = h('span', { class: 'muted small' });
   let timer;
   const search = h('input', {
     placeholder,
+    type: 'search',
     oninput: (e) => {
       clearTimeout(timer);
       timer = setTimeout(() => {
@@ -405,6 +745,7 @@ function listPage({ title, subtitle, tabs, initialTab, placeholder, load, head, 
             onclick: (e) => {
               tab = t.id;
               for (const b of e.target.parentNode.children) b.classList.toggle('on', b === e.target);
+              onTab?.(t.id);
               fetchPage(true);
             },
           },
@@ -414,41 +755,59 @@ function listPage({ title, subtitle, tabs, initialTab, placeholder, load, head, 
     );
   async function fetchPage(reset) {
     if (reset) offset = 0;
+    const mine = ++seqList;
     let items;
+    body.classList.add('dim');
     try {
       items = await load({ q, tab, offset });
     } catch (e) {
       return toast(e.message, true);
+    } finally {
+      body.classList.remove('dim');
     }
+    if (mine !== seqList || !alive(seq)) return;
     if (reset) body.replaceChildren();
     for (const it of items) {
       const tr = row(it);
-      tr.classList.add('click');
+      tr.classList.add('click', 'fade-row');
       tr.addEventListener('click', () => onRow(it));
       body.append(tr);
     }
     offset += items.length;
     more.hidden = items.length < 50;
     empty.hidden = body.children.length > 0;
+    count.textContent = body.children.length ? `${num(body.children.length)}${items.length >= 50 ? '+' : ''} na lista` : '';
   }
   render(
-    h('div', { class: 'head' }, h('div', {}, h('h1', {}, title), subtitle && h('span', { class: 'muted' }, subtitle))),
+    h('div', { class: 'head' }, h('div', {}, h('h1', {}, title), subtitle && h('span', { class: 'muted' }, subtitle)), count),
     h('div', { class: 'toolbar' }, search, tabBar),
     h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, head.map((c) => h('th', {}, c)))), body), empty),
     h('div', { class: 'more' }, more),
   );
   fetchPage(true);
-  return () => fetchPage(true);
+  search.focus();
 }
-
-let refreshList = () => {};
 
 // ---------- usuários ----------
 
-function users() {
-  refreshList = listPage({
+const CLIENT = { desktop: 'App', web: 'Navegador', mobile: 'Celular' };
+const CLIENT_ICON = { desktop: '🖥️', web: '🌐', mobile: '📱' };
+/** "App · Windows" a partir de "desktop · Windows". */
+function clientLabel(v) {
+  if (!v) return null;
+  const [c, os] = v.split(' · ');
+  return `${CLIENT_ICON[c] || ''} ${CLIENT[c] || c}${os ? ` · ${os}` : ''}`.trim();
+}
+function clientRow(c) {
+  return `${CLIENT_ICON[c.client] || ''} ${CLIENT[c.client] || c.client} · ${c.os}${c.browser && c.browser !== 'App' ? ` · ${c.browser}` : ''}`.trim();
+}
+
+const PRESENCE = { online: 'online', idle: 'ausente', dnd: 'não perturbe', offline: 'offline' };
+
+function users(initialTab) {
+  listPage({
     title: 'Usuários',
-    subtitle: 'Clique numa pessoa para ver detalhes e moderar.',
+    subtitle: 'Clique numa pessoa para abrir a ficha completa.',
     placeholder: 'Buscar por nome, @usuário, email ou id',
     tabs: [
       { id: 'all', label: 'Todos' },
@@ -456,16 +815,18 @@ function users() {
       { id: 'banned', label: 'Suspensos' },
       { id: 'bots', label: 'Bots' },
     ],
-    initialTab: 'all',
+    initialTab,
+    onTab: (t) => history.replaceState(null, '', t === 'all' ? '#users' : `#users?tab=${t}`),
     load: ({ q, tab, offset }) => api('GET', `/admin/users?q=${encodeURIComponent(q)}&filter=${tab}&offset=${offset}`),
-    head: ['Pessoa', 'Email', 'Status', 'Servidores', 'Mensagens', 'Denúncias', 'Entrou'],
+    head: ['Pessoa', 'Email', 'Status', 'Entra por', 'Servidores', 'Mensagens', 'Denúncias', 'Entrou'],
     row: (u) =>
       h(
         'tr',
         {},
         h('td', {}, who(u)),
         h('td', {}, u.email || h('span', { class: 'muted' }, '—'), u.google ? h('span', { class: 'pill', style: 'margin-left:6px' }, 'Google') : null),
-        h('td', {}, banned(u.bannedUntil) ? h('span', { class: 'pill red' }, 'Suspenso') : null, u.admin ? h('span', { class: 'pill violet' }, 'Admin') : null, u.botServerId ? h('span', { class: 'pill' }, 'Bot') : null, h('span', {}, h('span', { class: u.online ? 'dot on' : 'dot' }), u.online ? 'online' : 'offline')),
+        h('td', {}, banned(u.bannedUntil) ? h('span', { class: 'pill red' }, 'Suspenso') : null, u.admin ? h('span', { class: 'pill violet' }, 'Admin') : null, u.botServerId ? h('span', { class: 'pill' }, 'Bot') : null, h('span', {}, h('span', { class: `dot ${u.online ? u.presence || 'online' : ''}` }), u.online ? PRESENCE[u.presence] || 'online' : 'offline')),
+        h('td', {}, u.lastClient ? h('div', {}, h('div', {}, clientLabel(u.lastClient)), h('div', { class: 'muted small' }, u.online ? 'agora' : ago(u.lastSeen))) : h('span', { class: 'muted' }, '—')),
         h('td', {}, num(u.serverCount)),
         h('td', {}, num(u.messageCount)),
         h('td', {}, u.reportCount ? h('span', { class: 'pill sun' }, num(u.reportCount)) : '0'),
@@ -474,19 +835,6 @@ function users() {
     onRow: (u) => openUser(u.id),
   });
 }
-
-function drawer(...nodes) {
-  // Listas (map) e nulos podem vir misturados: achata tudo antes de pôr na tela.
-  const flat = nodes.flat(Infinity).filter((n) => n !== null && n !== undefined && n !== false);
-  $('#drawer-panel').replaceChildren(h('button', { class: 'btn ghost small close', onclick: closeDrawer }, 'Fechar'), ...flat);
-  $('#drawer').hidden = false;
-  $('#drawer-panel').scrollTop = 0;
-}
-function closeDrawer() {
-  $('#drawer').hidden = true;
-}
-$('#drawer').addEventListener('click', (e) => e.target.hasAttribute('data-close') && closeDrawer());
-document.addEventListener('keydown', (e) => e.key === 'Escape' && $('#dialog').hidden && closeDrawer());
 
 const BAN_OPTIONS = [
   { value: '1', label: '1 dia' },
@@ -512,133 +860,384 @@ async function banFlow(u, after) {
   if (await act(() => api('POST', `/admin/users/${u.id}/ban`, { days, reason: v.reason }), 'Conta suspensa.')) after?.();
 }
 
-async function openUser(id) {
-  let u;
-  try {
-    u = await api('GET', `/admin/users/${id}`);
-  } catch (e) {
-    return toast(e.message, true);
-  }
-  const reload = () => {
-    openUser(id);
-    refreshList();
+/** Contador da aba: círculo que cresce com mais dígitos (nunca vira pílula). */
+function tabCount(n) {
+  const text = n > 999 ? '999+' : String(n);
+  const size = text.length <= 1 ? 18 : text.length === 2 ? 22 : text.length === 3 ? 28 : 34;
+  const el = h('span', { class: 'tab-count' }, text);
+  el.style.width = el.style.height = el.style.minWidth = el.style.minHeight = `${size}px`;
+  return el;
+}
+
+/** Abas dentro de uma ficha. Cada aba monta o conteúdo só quando é aberta. */
+function tabsView(tabs, first) {
+  const body = h('div', { class: 'tab-body' });
+  const bar = h('div', { class: 'tabs big-tabs' });
+  const show = (t) => {
+    for (const b of bar.children) b.classList.toggle('on', b.dataset.tab === t.id);
+    body.classList.remove('page-in');
+    body.replaceChildren(...[t.render()].flat(Infinity).filter((n) => n !== null && n !== undefined && n !== false));
+    void body.offsetWidth;
+    body.classList.add('page-in');
   };
-  const isBanned = banned(u.bannedUntil);
-  const protectedAccount = u.admin || u.botServerId;
-  drawer(
-    who(u),
-    h('div', { style: 'margin-top:10px' }, isBanned ? h('span', { class: 'pill red' }, `Suspenso até ${date(u.bannedUntil)}`) : null, u.admin ? h('span', { class: 'pill violet' }, 'Admin') : null, u.online ? h('span', { class: 'pill green' }, 'Online') : h('span', { class: 'pill' }, 'Offline'), u.inCall ? h('span', { class: 'pill green' }, 'Em chamada') : null),
-    h(
-      'dl',
-      { class: 'kv' },
-      h('dt', {}, 'Id'),
-      h('dd', {}, u.id),
-      h('dt', {}, 'Email'),
-      h('dd', {}, u.email ? `${u.email}${u.emailVerified ? ' (confirmado)' : ' (não confirmado)'}` : '—'),
-      h('dt', {}, 'Login'),
-      h('dd', {}, [u.hasPassword ? 'senha' : null, u.google ? 'Google' : null].filter(Boolean).join(' + ') || '—'),
-      h('dt', {}, 'Criada em'),
-      h('dd', {}, date(u.createdAt)),
-      h('dt', {}, 'Última mensagem'),
-      h('dd', {}, u.lastMessageAt ? `${date(u.lastMessageAt)} (${ago(u.lastMessageAt)})` : '—'),
-      h('dt', {}, 'Mensagens'),
-      h('dd', {}, num(u.messageCount)),
-      h('dt', {}, 'Anexos'),
-      h('dd', {}, `${num(u.attachmentCount)} (${bytes(u.attachmentBytes)})`),
-      h('dt', {}, 'Amigos'),
-      h('dd', {}, num(u.friendCount)),
-      u.bio ? [h('dt', {}, 'Bio'), h('dd', {}, u.bio)] : null,
-      isBanned && u.banReason ? [h('dt', {}, 'Motivo'), h('dd', {}, u.banReason)] : null,
-    ),
-    protectedAccount
-      ? h('p', { class: 'muted' }, u.admin ? 'Conta de administrador: sem ações de moderação.' : 'Bot de música: é apagado junto com o servidor.')
-      : h(
-          'div',
-          { class: 'actions' },
-          isBanned
-            ? h('button', { class: 'btn', onclick: async () => (await act(() => api('DELETE', `/admin/users/${id}/ban`), 'Suspensão removida.')) && reload() }, 'Remover suspensão')
-            : h('button', { class: 'btn danger', onclick: () => banFlow(u, reload) }, 'Suspender'),
-          h('button', { class: 'btn', onclick: async () => (await ask({ title: 'Derrubar sessões', message: 'A pessoa sai do app em todos os aparelhos e precisa entrar de novo.', confirm: 'Derrubar' })) && act(() => api('POST', `/admin/users/${id}/logout`), 'Sessões derrubadas.') }, 'Derrubar sessões'),
-          h(
-            'button',
-            {
-              class: 'btn danger',
-              onclick: async () => {
-                if (!(await ask({ title: 'Apagar todas as mensagens', message: `Apaga as ${num(u.messageCount)} mensagens dessa conta (servidores e DMs). Não dá para desfazer.`, confirm: 'Apagar mensagens', danger: true }))) return;
-                await act(() => api('DELETE', `/admin/users/${id}/messages`), 'Mensagens apagadas.');
-                reload();
-              },
-            },
-            'Apagar mensagens',
-          ),
-          h(
-            'button',
-            {
-              class: 'btn danger solid',
-              onclick: async () => {
-                const v = await ask({
-                  title: 'Apagar conta',
-                  message: 'Tira nome, email, foto e bio, sai dos servidores (os que a pessoa criou continuam) e suspende para sempre. Não dá para desfazer.',
-                  confirm: 'Apagar conta',
-                  danger: true,
-                  fields: [{ name: 'messages', label: 'Mensagens', options: [{ value: 'keep', label: 'Manter as mensagens' }, { value: 'delete', label: 'Apagar as mensagens também' }], value: 'keep' }],
-                });
-                if (!v) return;
-                if (await act(() => api('DELETE', `/admin/users/${id}`, { deleteMessages: v.messages === 'delete' }), 'Conta apagada.')) reload();
-              },
-            },
-            'Apagar conta',
-          ),
-        ),
-    h('h2', {}, `Servidores (${u.servers.length})`),
-    u.servers.length
-      ? h('div', { class: 'list' }, u.servers.map((s) => h('div', { class: 'row', style: 'cursor:pointer', onclick: () => openServer(s.id) }, h('div', {}, h('b', {}, s.name), s.ownerId === u.id ? h('span', { class: 'pill violet', style: 'margin-left:6px' }, 'Dono') : null), h('span', { class: 'muted small' }, `${num(s.memberCount)} membros`))))
-      : h('p', { class: 'muted' }, 'Não está em nenhum servidor.'),
-    userTabs(u, id),
+  for (const t of tabs) bar.append(h('button', { 'data-tab': t.id, onclick: () => show(t) }, t.label, t.count !== undefined ? tabCount(t.count) : null));
+  show(tabs.find((t) => t.id === first) || tabs[0]);
+  return h('div', { class: 'tabs-wrap' }, bar, body);
+}
+
+function copyBtn(text, label = 'copiar id') {
+  return h(
+    'button',
+    {
+      class: 'linkish small',
+      onclick: async (e) => {
+        e.stopPropagation();
+        try {
+          await navigator.clipboard.writeText(text);
+          toast('Copiado.');
+        } catch {
+          toast('Não deu para copiar.', true);
+        }
+      },
+    },
+    label,
   );
 }
 
-/** Abas da ficha: mensagens recentes e o histórico completo de denúncias (mais recentes primeiro). */
-function userTabs(u, id) {
-  const reportItem = (r) =>
+function kv(pairs) {
+  return h(
+    'dl',
+    { class: 'kv' },
+    pairs.filter(Boolean).flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v ?? '—')]),
+  );
+}
+
+function reportItem(r, showTarget = false) {
+  return h(
+    'div',
+    { class: 'msg' },
     h(
       'div',
-      { class: 'msg' },
-      h('div', { class: 'meta' }, h('span', {}, `${r.reason || r.kind} · por @${r.reporterUsername || '?'}`), h('span', { title: date(r.createdAt) }, `${statusLabel(r.status)} · ${date(r.createdAt)} (${ago(r.createdAt)})`)),
-      r.messageContent ? h('div', { class: 'text' }, r.messageContent) : null,
-      r.details ? h('div', { class: 'text muted' }, r.details) : null,
+      { class: 'meta' },
+      h('span', {}, h('span', { class: `pill ${KIND_PILL[r.kind] || ''}` }, KIND[r.kind] || r.kind), r.reason || '', showTarget ? (r.targetUsername ? [' · contra ', h('button', { class: 'linkish', onclick: () => openUser(r.targetId) }, `@${r.targetUsername}`)] : '') : ` · por @${r.reporterUsername || '?'}`),
+      h('span', { title: date(r.createdAt) }, `${statusLabel(r.status)} · ${ago(r.createdAt)}`),
+    ),
+    r.messageContent ? h('div', { class: 'text' }, r.messageContent) : null,
+    r.details ? h('div', { class: 'text muted' }, r.details) : null,
+  );
+}
+
+/** Corrige o perfil de quem quebrou as regras. Só manda o que mudou. */
+async function editProfileFlow(u, after) {
+  const v = await ask({
+    title: `Editar perfil de ${u.displayName || u.username}`,
+    message: 'Use quando algo fere as regras da comunidade. A pessoa vê a mudança na hora, e tudo fica no Registro.',
+    confirm: 'Salvar',
+    wide: true,
+    fields: [
+      { name: 'displayName', label: 'Nome de exibição', value: u.displayName || '', max: 32 },
+      { name: 'username', label: '@ usuário', value: u.username || '', max: 32, hint: 'Só letras minúsculas, números, _ e .' },
+      { name: 'pronouns', label: 'Pronomes', value: u.pronouns || '', max: 40 },
+      { name: 'customStatus', label: 'Status', value: u.customStatus || '', max: 128, hint: 'Vazio tira o status.' },
+      { name: 'bio', label: 'Bio', value: u.bio || '', multiline: true, max: 190 },
+      u.avatarUrl ? { name: 'removeAvatar', label: 'Tirar a foto de perfil', checkbox: true, hint: 'Volta para o gatinho padrão.' } : null,
+      u.bannerUrl ? { name: 'removeBanner', label: 'Tirar a foto de capa', checkbox: true } : null,
+      u.nicknames?.length ? { name: 'clearNicknames', label: `Tirar os apelidos (${u.nicknames.map((n) => n.nickname).join(', ')})`, checkbox: true } : null,
+      { name: 'reason', label: 'Motivo (fica no Registro)', placeholder: 'Ex.: nome com apologia ao nazismo' },
+    ].filter(Boolean),
+  });
+  if (!v) return;
+  const body = {};
+  if (v.displayName.trim() !== (u.displayName || '')) body.displayName = v.displayName.trim();
+  if (v.username.trim().toLowerCase() !== (u.username || '')) body.username = v.username.trim().toLowerCase();
+  if (v.pronouns.trim() !== (u.pronouns || '')) body.pronouns = v.pronouns.trim();
+  if (v.customStatus.trim() !== (u.customStatus || '')) body.customStatus = v.customStatus.trim();
+  if (v.bio.trim() !== (u.bio || '').trim()) body.bio = v.bio.trim();
+  if (v.removeAvatar) body.removeAvatar = true;
+  if (v.removeBanner) body.removeBanner = true;
+  if (v.clearNicknames) body.clearNicknames = true;
+  if (!Object.keys(body).length) return toast('Nada mudou.');
+  body.reason = v.reason.trim();
+  if (await act(() => api('PATCH', `/admin/users/${u.id}/profile`, body), 'Perfil atualizado.')) after?.();
+}
+
+async function userPage(id) {
+  const seq = navSeq;
+  loading('profile');
+  let u;
+  let ins = null;
+  try {
+    [u, ins] = await Promise.all([api('GET', `/admin/users/${encodeURIComponent(id)}`), api('GET', `/admin/users/${encodeURIComponent(id)}/insights`).catch(() => null)]);
+  } catch (e) {
+    if (alive(seq)) render(back('users', 'Usuários'), h('div', { class: 'empty' }, e.message));
+    return;
+  }
+  if (!alive(seq)) return;
+  const reload = () => alive(seq) && route();
+  const isBanned = banned(u.bannedUntil);
+  const protectedAccount = u.admin || u.botServerId;
+  const name = u.displayName || u.username;
+  const tot = ins?.totals || {};
+  const presence = u.online ? PRESENCE[u.presence] || 'online' : 'offline';
+
+  const actions = protectedAccount
+    ? h('p', { class: 'muted small', style: 'margin:0' }, u.admin ? 'Conta de administrador: sem ações de moderação.' : 'Bot de música: é apagado junto com o servidor.')
+    : h(
+        'div',
+        { class: 'actions', style: 'margin:0' },
+        h('button', { class: 'btn primary', onclick: () => editProfileFlow(u, reload) }, 'Editar perfil'),
+        isBanned
+          ? h('button', { class: 'btn', onclick: async () => (await act(() => api('DELETE', `/admin/users/${id}/ban`), 'Suspensão removida.')) && reload() }, 'Remover suspensão')
+          : h('button', { class: 'btn danger', onclick: () => banFlow(u, reload) }, 'Suspender'),
+        h('button', { class: 'btn', onclick: async () => (await ask({ title: 'Derrubar sessões', message: 'A pessoa sai do app em todos os aparelhos e precisa entrar de novo.', confirm: 'Derrubar' })) && (await act(() => api('POST', `/admin/users/${id}/logout`), 'Sessões derrubadas.')) && reload() }, 'Derrubar sessões'),
+        h(
+          'button',
+          {
+            class: 'btn danger',
+            onclick: async () => {
+              if (!(await ask({ title: 'Apagar todas as mensagens', message: `Apaga as ${num(u.messageCount)} mensagens dessa conta (servidores e DMs). Não dá para desfazer.`, confirm: 'Apagar mensagens', danger: true }))) return;
+              await act(() => api('DELETE', `/admin/users/${id}/messages`), 'Mensagens apagadas.');
+              reload();
+            },
+          },
+          'Apagar mensagens',
+        ),
+        h(
+          'button',
+          {
+            class: 'btn danger solid',
+            onclick: async () => {
+              const v = await ask({
+                title: 'Apagar conta',
+                message: 'Tira nome, email, foto e bio, sai dos servidores (os que a pessoa criou continuam) e suspende para sempre. Não dá para desfazer.',
+                confirm: 'Apagar conta',
+                danger: true,
+                fields: [{ name: 'messages', label: 'Mensagens', options: [{ value: 'keep', label: 'Manter as mensagens' }, { value: 'delete', label: 'Apagar as mensagens também' }], value: 'keep' }],
+              });
+              if (!v) return;
+              if (await act(() => api('DELETE', `/admin/users/${id}`, { deleteMessages: v.messages === 'delete' }), 'Conta apagada.')) reload();
+            },
+          },
+          'Apagar conta',
+        ),
+      );
+
+  const hero = h(
+    'div',
+    { class: 'hero', style: `--tint:${u.avatarColor || '#5e3ed2'}` },
+    u.bannerUrl ? h('div', { class: 'hero-band photo' }, h('img', { src: `${FILES}${u.bannerUrl}`, alt: '', onerror: (e) => e.target.remove() })) : h('div', { class: 'hero-band' }),
+    h(
+      'div',
+      { class: 'hero-body' },
+      h('div', { class: 'hero-av' }, avatar(name, u.avatarUrl), h('span', { class: `hero-dot ${u.online ? u.presence || 'online' : 'offline'}`, title: presence })),
+      h(
+        'div',
+        { class: 'hero-info' },
+        h('h1', {}, name),
+        h('div', { class: 'muted' }, `@${u.username}`, u.pronouns ? ` · ${u.pronouns}` : '', ' · ', copyBtn(u.id)),
+        h(
+          'div',
+          { class: 'hero-pills' },
+          h('span', { class: u.online ? 'pill green' : 'pill' }, presence),
+          ins?.sessions?.now?.length ? h('span', { class: 'pill' }, [...new Set(ins.sessions.now.map((c) => `${CLIENT[c.client] || c.client} · ${c.os}`))].join(', ')) : ins?.clients?.length ? h('span', { class: 'pill' }, `visto ${ago(ins.clients[0].lastSeen)}`) : null,
+          ins?.call || u.inCall ? h('span', { class: 'pill green' }, ins?.call?.channelName ? `em chamada: ${ins.call.channelName}` : 'em chamada') : null,
+          isBanned ? h('span', { class: 'pill red' }, `Suspenso até ${date(u.bannedUntil)}`) : null,
+          u.admin ? h('span', { class: 'pill violet' }, 'Admin') : null,
+          u.botServerId ? h('span', { class: 'pill' }, 'Bot') : null,
+          u.google ? h('span', { class: 'pill' }, 'Google') : null,
+          u.reports?.length ? h('span', { class: 'pill sun' }, `${num(u.reports.length)} ${u.reports.length === 1 ? 'denúncia' : 'denúncias'}`) : null,
+        ),
+        u.customStatus ? h('div', { class: 'hero-status' }, `“${u.customStatus}”`) : null,
+      ),
+      h('div', { class: 'hero-actions' }, actions),
+    ),
+  );
+
+  const stats = h(
+    'div',
+    { class: 'tiles' },
+    tile({ label: 'Mensagens', value: u.messageCount, animate: true, sub: ins ? `${num(tot.messagesWeek)} nos últimos 7 dias` : u.lastMessageAt ? `última ${ago(u.lastMessageAt)}` : 'nenhuma ainda', series: ins?.series?.messages }),
+    tile({ label: 'Chamadas', value: ins ? tot.calls : '—', animate: true, sub: ins ? (ins.lastCallAt ? `última ${ago(ins.lastCallAt)}` : 'nunca entrou') : 'aparece com o servidor novo', series: ins?.series?.calls }),
+    tile({ label: 'Servidores', value: u.servers.length, animate: true, sub: ins ? `${num(tot.ownedServers)} criados por ela` : `${num(u.servers.filter((s) => s.ownerId === u.id).length)} criados` }),
+    tile({ label: 'Amigos', value: u.friendCount, animate: true, sub: ins ? `${num(tot.dmConversations)} conversas privadas` : null }),
+    tile({ label: 'Anexos', value: u.attachmentCount, animate: true, sub: bytes(u.attachmentBytes) }),
+    tile({ label: 'Denúncias contra', value: u.reports.length, animate: true, tone: u.reports.some((r) => r.status === 'open') ? 'alert' : '', sub: ins ? `fez ${num(tot.reportsMade)} denúncias` : null }),
+  );
+
+  const overviewTab = () =>
+    h(
+      'div',
+      { class: 'grid2' },
+      h(
+        'div',
+        { class: 'card' },
+        h('h3', {}, 'Conta'),
+        kv([
+          ['Id', h('span', {}, u.id, ' ', copyBtn(u.id, 'copiar'))],
+          ['Email', u.email ? h('span', {}, u.email, ' ', u.emailVerified ? h('span', { class: 'pill green' }, 'confirmado') : h('span', { class: 'pill sun' }, 'não confirmado')) : '—'],
+          ['Login', [u.hasPassword ? 'senha' : null, u.google ? 'Google' : null].filter(Boolean).join(' + ') || '—'],
+          ['Criada em', `${date(u.createdAt)} (${ago(u.createdAt)})`],
+          ['Última mensagem', u.lastMessageAt ? `${date(u.lastMessageAt)} (${ago(u.lastMessageAt)})` : '—'],
+          u.bio ? ['Bio', u.bio] : null,
+          u.pronouns ? ['Pronomes', u.pronouns] : null,
+          u.customStatus ? ['Status', u.customStatus] : null,
+          u.nicknames?.length ? ['Apelidos', h('div', {}, u.nicknames.map((n) => h('div', {}, h('b', {}, n.nickname), h('span', { class: 'muted small' }, ` em ${n.serverName}`))))] : null,
+          ['Foto e capa', [u.avatarUrl ? 'tem foto' : 'sem foto', u.bannerUrl ? 'tem capa' : 'sem capa'].join(' · ')],
+          isBanned && u.banReason ? ['Motivo da suspensão', u.banReason] : null,
+        ]),
+      ),
+      h(
+        'div',
+        { class: 'card' },
+        h('h3', {}, `Servidores (${u.servers.length})`),
+        u.servers.length
+          ? u.servers.map((s) => h('button', { class: 'row-btn', onclick: () => openServer(s.id) }, h('div', {}, h('b', {}, s.name), s.ownerId === u.id ? h('span', { class: 'pill violet', style: 'margin-left:6px' }, 'Dono') : null, h('div', { class: 'muted small' }, `entrou ${ago(s.joinedAt)}`)), h('span', { class: 'muted small' }, `${num(s.memberCount)} membros`)))
+          : h('p', { class: 'muted' }, 'Não está em nenhum servidor.'),
+      ),
     );
-  const messages = () => [
+
+  const activityTab = () => {
+    if (!ins) return h('div', { class: 'notice' }, 'Gráficos de atividade, horários e sessões aparecem quando o servidor for atualizado.');
+    return [
+      h('div', { class: 'grid2' }, h('div', { class: 'card' }, h('h3', {}, 'Mensagens por dia', h('span', {}, '30 dias')), barChart(ins.series.messages, { unit: 'mensagens' })), h('div', { class: 'card' }, h('h3', {}, 'Entradas em chamadas', h('span', {}, '30 dias')), barChart(ins.series.calls, { unit: 'entradas' }))),
+      h(
+        'div',
+        { class: 'grid2', style: 'margin-top:12px' },
+        h('div', { class: 'card' }, h('h3', {}, 'Horários em que conversa', h('span', {}, '90 dias')), heatmap(ins.heatmap, 'mensagens')),
+        h(
+          'div',
+          { class: 'card' },
+          h('h3', {}, 'Onde mais conversa'),
+          ranked({ kind: 'servers', unit: 'mensagens', items: ins.topServers }),
+          h('h3', { style: 'margin-top:16px' }, 'Números'),
+          bars([
+            { label: 'Mensagens em servidores', value: tot.serverMessages },
+            { label: 'Mensagens em conversas privadas (só a contagem)', value: tot.dmMessages },
+            { label: 'Reações', value: tot.reactions },
+            { label: 'Músicas pedidas', value: tot.music },
+          ]),
+        ),
+      ),
+    ];
+  };
+
+  const messagesTab = () => [
     h('p', { class: 'muted small' }, 'Só servidores: conversas privadas (DMs) não aparecem no painel.'),
     u.recentMessages.length
-      ? u.recentMessages.map((m) =>
-          h(
-            'div',
-            { class: 'msg' },
-            h('div', { class: 'meta' }, h('span', {}, `${m.serverName} · #${m.channelName}`), h('span', {}, ago(m.createdAt), ' ', h('button', { class: 'linkish', onclick: () => deleteMessage(m.id, () => openUser(id)) }, 'apagar'))),
-            h('div', { class: 'text' }, m.content || '(só anexo)'),
+      ? h(
+          'div',
+          { class: 'card' },
+          u.recentMessages.map((m) =>
+            h(
+              'div',
+              { class: 'msg' },
+              h('div', { class: 'meta' }, h('span', {}, h('button', { class: 'linkish', onclick: () => openServer(m.serverId) }, m.serverName), ` · #${m.channelName}`), h('span', { title: date(m.createdAt) }, ago(m.createdAt), ' ', h('button', { class: 'linkish', onclick: () => deleteMessage(m.id, reload) }, 'apagar'))),
+              h('div', { class: 'text' }, msgText(m.content || '(só anexo)')),
+            ),
           ),
         )
       : h('p', { class: 'muted' }, 'Nenhuma.'),
   ];
-  const reports = () => {
-    const list = [...u.reports].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-    return list.length ? list.map(reportItem) : [h('p', { class: 'muted' }, 'Nenhuma denúncia contra essa conta.')];
+
+  const reportsTab = () => {
+    const against = [...u.reports].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    const made = ins?.reportsMade || [];
+    return h(
+      'div',
+      { class: 'grid2' },
+      h('div', { class: 'card' }, h('h3', {}, `Contra essa conta (${against.length})`), against.length ? against.map((r) => reportItem(r)) : h('p', { class: 'muted' }, 'Nenhuma denúncia contra essa conta.')),
+      ins ? h('div', { class: 'card' }, h('h3', {}, `Feitas por essa conta (${num(tot.reportsMade)})`), made.length ? made.map((r) => reportItem(r, true)) : h('p', { class: 'muted' }, 'Nunca denunciou ninguém.')) : null,
+    );
   };
-  const tabs = [
-    { id: 'reports', label: `Denúncias contra (${u.reports.length})`, render: reports },
-    { id: 'messages', label: 'Mensagens recentes', render: messages },
-  ];
-  const body = h('div', { style: 'margin-top:12px' });
-  const bar = h('div', { class: 'tabs' });
-  const show = (t) => {
-    for (const b of bar.children) b.classList.toggle('on', b.dataset.tab === t.id);
-    body.replaceChildren(...t.render().flat(Infinity).filter(Boolean));
+
+  const moderationTab = () => {
+    const items = ins?.moderation || [];
+    return h(
+      'div',
+      { class: 'card' },
+      h('h3', {}, 'Histórico de moderação', h('span', {}, 'tudo que o painel fez com essa conta')),
+      !ins
+        ? h('p', { class: 'muted' }, 'Aparece quando o servidor for atualizado. Enquanto isso, veja em Registro.')
+        : items.length
+          ? h(
+              'div',
+              { class: 'timeline' },
+              items.map((l) => h('div', { class: 'tl-item' }, h('span', { class: 'tl-dot' }), h('div', {}, h('b', {}, ACTIONS[l.action] || l.action), l.detail ? h('span', { class: 'muted' }, ` · ${l.detail}`) : null, h('div', { class: 'muted small' }, `@${l.adminUsername || '?'} · ${date(l.createdAt)} (${ago(l.createdAt)})`)))),
+            )
+          : h('p', { class: 'muted' }, 'Nenhuma ação de moderação.'),
+    );
   };
-  for (const t of tabs) bar.append(h('button', { class: 'tab', 'data-tab': t.id, onclick: () => show(t) }, t.label));
-  const wrap = h('div', { style: 'margin-top:24px' }, bar, body);
-  show(tabs[0]);
-  return wrap;
+
+  const sessionsTab = () => {
+    if (!ins) return h('div', { class: 'notice' }, 'Sessões abertas e chamada atual aparecem quando o servidor for atualizado.');
+    const ses = ins.sessions || {};
+    const c = ins.call;
+    const history = ins.clients
+      ? h(
+          'div',
+          { class: 'card', style: 'margin-top:12px' },
+          h('h3', {}, 'Por onde já entrou', h('span', {}, 'IP sempre com o final escondido')),
+          ins.clients.length
+            ? h(
+                'div',
+                { class: 'table-wrap flat' },
+                h(
+                  'table',
+                  {},
+                  h('thead', {}, h('tr', {}, ['Onde', 'Versão do app', 'IP', 'País', 'Conexões', 'Primeira vez', 'Última vez'].map((t) => h('th', {}, t)))),
+                  h('tbody', {}, ins.clients.map((x) => h('tr', {}, h('td', {}, clientRow(x)), h('td', {}, x.version || '—'), h('td', {}, x.ipMasked || '—'), h('td', {}, x.country || '—'), h('td', {}, num(x.connects)), h('td', { title: date(x.firstSeen) }, ago(x.firstSeen)), h('td', { title: date(x.lastSeen) }, ago(x.lastSeen))))),
+                ),
+              )
+            : h('p', { class: 'muted' }, 'Ainda sem registro. Aparece a partir da próxima vez que a pessoa abrir o Line.'),
+        )
+      : null;
+    return [h(
+      'div',
+      { class: 'grid2' },
+      h(
+        'div',
+        { class: 'card' },
+        h('h3', {}, 'Agora', u.online ? h('span', {}, liveDot()) : null),
+        kv([
+          ['Situação', h('span', {}, h('span', { class: `dot ${u.online ? u.presence || 'online' : ''}` }), presence)],
+          ['Conexões abertas', ses.connections ? `${num(ses.connections)} ${ses.connections === 1 ? 'aparelho ou aba' : 'aparelhos ou abas'}${ses.idle ? ` (${num(ses.idle)} parada${ses.idle === 1 ? '' : 's'})` : ''}` : 'nenhuma'],
+          ses.now?.length
+            ? ['Conectado por', h('div', { class: 'conns' }, ses.now.map((c) => h('div', { class: 'conn' }, h('b', {}, clientRow(c)), h('div', { class: 'muted small' }, [c.version ? `versão ${c.version}` : null, c.ip ? `IP ${c.ip}` : null, c.country || null, `desde ${ago(c.since)}`, c.idle ? 'parado' : 'ativo'].filter(Boolean).join(' · ')))))]
+            : null,
+          ['Chamada', c ? h('span', {}, c.serverName ? [h('button', { class: 'linkish', onclick: () => openServer(c.serverId) }, c.serverName), ` · ${c.channelName || 'voz'}`] : 'Chamada privada') : 'fora de chamada'],
+          c ? ['Na chamada desde', `${date(c.since)} (${ago(c.since)})`] : null,
+          c ? ['Na chamada', [c.muted ? 'mutado' : 'microfone aberto', c.deafened ? 'sem áudio' : null, c.camera ? 'câmera ligada' : null, c.screen ? 'transmitindo a tela' : null].filter(Boolean).join(' · ')] : null,
+        ]),
+      ),
+      h(
+        'div',
+        { class: 'card' },
+        h('h3', {}, 'Sessões'),
+        kv([
+          ins.clients?.length ? ['Último acesso', `${date(ins.clients[0].lastSeen)} (${ago(ins.clients[0].lastSeen)})`] : null,
+          ins.clients?.length ? ['Primeiro acesso registrado', date(ins.clients.reduce((a, c) => (c.firstSeen < a ? c.firstSeen : a), ins.clients[0].firstSeen))] : null,['Último corte de sessões', ins.sessionsAfter ? `${date(new Date(ins.sessionsAfter * 1000).toISOString())} (${ago(new Date(ins.sessionsAfter * 1000).toISOString())})` : 'nunca'], ['Entrou na conta', date(u.createdAt)]]),
+        h('p', { class: 'muted small' }, 'Derrubar sessões tira a pessoa do app em todos os aparelhos.'),
+        !protectedAccount && h('button', { class: 'btn', onclick: async () => (await ask({ title: 'Derrubar sessões', message: 'A pessoa sai do app em todos os aparelhos e precisa entrar de novo.', confirm: 'Derrubar' })) && (await act(() => api('POST', `/admin/users/${id}/logout`), 'Sessões derrubadas.')) && reload() }, 'Derrubar sessões'),
+      ),
+    ), history];
+  };
+
+  render(
+    back('users', 'Usuários'),
+    hero,
+    stats,
+    tabsView(
+      [
+        { id: 'overview', label: 'Resumo', render: overviewTab },
+        { id: 'activity', label: 'Atividade', render: activityTab },
+        { id: 'messages', label: 'Mensagens', render: messagesTab, count: u.recentMessages.length },
+        { id: 'reports', label: 'Denúncias', render: reportsTab, count: u.reports.length },
+        { id: 'moderation', label: 'Moderação', render: moderationTab, count: ins ? (ins.moderation || []).length : undefined },
+        { id: 'sessions', label: 'Sessões', render: sessionsTab },
+      ],
+      'overview',
+    ),
+  );
 }
 
 async function deleteMessage(id, after) {
@@ -649,96 +1248,274 @@ async function deleteMessage(id, after) {
 // ---------- servidores ----------
 
 function servers() {
-  refreshList = listPage({
+  listPage({
     title: 'Servidores',
+    subtitle: 'Clique num servidor para abrir a ficha completa.',
     placeholder: 'Buscar por nome, dono ou id',
     load: ({ q, offset }) => api('GET', `/admin/servers?q=${encodeURIComponent(q)}&offset=${offset}`),
     head: ['Servidor', 'Dono', 'Membros', 'Online', 'Canais', 'Mensagens', 'Criado'],
-    row: (s) => {
-      const icon = avatar(s.name, s.iconUrl, true);
-      return h(
+    row: (s) =>
+      h(
         'tr',
         {},
-        h('td', {}, h('div', { class: 'who' }, icon, h('div', {}, h('b', {}, s.name, s.tag ? ` [${s.tag}]` : ''), h('span', {}, s.isPublic ? 'Público' : 'Privado')))),
+        h('td', {}, h('div', { class: 'who' }, avatar(s.name, s.iconUrl, true), h('div', {}, h('b', {}, s.name, s.tag ? ` [${s.tag}]` : ''), h('span', {}, s.suspendedAt ? 'Suspenso' : s.isPublic ? 'Público' : 'Privado')))),
         h('td', {}, s.ownerUsername ? `@${s.ownerUsername}` : '—'),
         h('td', {}, num(s.memberCount)),
-        h('td', {}, h('span', { class: `dot${s.onlineCount ? ' on' : ''}` }), num(s.onlineCount || 0)),
+        h('td', {}, h('span', { class: `dot${s.onlineCount ? ' online' : ''}` }), num(s.onlineCount || 0)),
         h('td', {}, num(s.channelCount)),
         h('td', {}, num(s.messageCount)),
         h('td', { title: date(s.createdAt) }, ago(s.createdAt)),
-      );
-    },
+      ),
     onRow: (s) => openServer(s.id),
   });
 }
 
-async function openServer(id) {
+async function serverPage(id) {
+  const seq = navSeq;
+  loading('profile');
   let s;
+  let ins = null;
   try {
-    s = await api('GET', `/admin/servers/${id}`);
+    [s, ins] = await Promise.all([api('GET', `/admin/servers/${encodeURIComponent(id)}`), api('GET', `/admin/servers/${encodeURIComponent(id)}/insights`).catch(() => null)]);
   } catch (e) {
-    return toast(e.message, true);
+    if (alive(seq)) render(back('servers', 'Servidores'), h('div', { class: 'empty' }, e.message));
+    return;
   }
-  drawer(
-    h('h1', {}, s.name),
-    h('span', { class: 'muted' }, s.isPublic ? 'Servidor público' : 'Servidor privado'),
-    h(
-      'dl',
-      { class: 'kv' },
-      h('dt', {}, 'Id'),
-      h('dd', {}, s.id),
-      h('dt', {}, 'Dono'),
-      h('dd', {}, s.ownerUsername ? h('button', { class: 'linkish', onclick: () => openUser(s.ownerId) }, `${s.ownerName} (@${s.ownerUsername})`) : '—'),
-      h('dt', {}, 'Criado em'),
-      h('dd', {}, date(s.createdAt)),
-      s.suspendedAt ? [h('dt', {}, 'Situação'), h('dd', {}, h('span', { class: 'pill red' }, `Suspenso ${ago(s.suspendedAt)}`))] : null,
-      h('dt', {}, 'Membros'),
-      h('dd', {}, num(s.memberCount)),
-      h('dt', {}, 'Online agora'),
-      h('dd', {}, h('span', { class: `dot${s.onlineCount ? ' on' : ''}` }), num(s.onlineCount || 0)),
-      h('dt', {}, 'Mensagens'),
-      h('dd', {}, num(s.messageCount)),
-      s.description ? [h('dt', {}, 'Descrição'), h('dd', {}, s.description)] : null,
-    ),
+  if (!alive(seq)) return;
+  const reload = () => alive(seq) && route();
+  const tot = ins?.totals || {};
+  const action = s.suspendedAt
+    ? h(
+        'button',
+        {
+          class: 'btn solid',
+          onclick: async () => {
+            if (!(await ask({ title: `Reativar ${s.name}`, message: 'O servidor volta a funcionar para todos os membros, com tudo que tinha.', confirm: 'Reativar servidor' }))) return;
+            if (await act(() => api('DELETE', `/admin/servers/${id}/suspend`), 'Servidor reativado.')) reload();
+          },
+        },
+        'Reativar servidor',
+      )
+    : h(
+        'button',
+        {
+          class: 'btn danger solid',
+          onclick: async () => {
+            if (!(await ask({ title: `Suspender ${s.name}`, message: `Desativa o servidor para os ${num(s.memberCount)} membros: ninguém manda mensagem nem entra na voz, e todos veem "Servidor suspenso.". Nada é apagado e você pode reativar depois.`, confirm: 'Suspender servidor', danger: true }))) return;
+            if (await act(() => api('PUT', `/admin/servers/${id}/suspend`), 'Servidor suspenso.')) reload();
+          },
+        },
+        'Suspender servidor',
+      );
+
+  const hero = h(
+    'div',
+    { class: 'hero', style: `--tint:${s.iconColor || '#5e3ed2'}` },
+    h('div', { class: 'hero-band' }),
     h(
       'div',
-      { class: 'actions' },
-      s.suspendedAt
-        ? h(
-            'button',
-            {
-              class: 'btn solid',
-              onclick: async () => {
-                if (!(await ask({ title: `Reativar ${s.name}`, message: 'O servidor volta a funcionar para todos os membros, com tudo que tinha.', confirm: 'Reativar servidor' }))) return;
-                if (await act(() => api('DELETE', `/admin/servers/${id}/suspend`), 'Servidor reativado.')) {
-                  openServer(id);
-                  refreshList();
-                }
-              },
-            },
-            'Reativar servidor',
-          )
-        : h(
-            'button',
-            {
-              class: 'btn danger solid',
-              onclick: async () => {
-                if (!(await ask({ title: `Suspender ${s.name}`, message: `Desativa o servidor para os ${num(s.memberCount)} membros: ninguém manda mensagem nem entra na voz, e todos veem "Servidor suspenso.". Nada é apagado e você pode reativar depois.`, confirm: 'Suspender servidor', danger: true }))) return;
-                if (await act(() => api('PUT', `/admin/servers/${id}/suspend`), 'Servidor suspenso.')) {
-                  openServer(id);
-                  refreshList();
-                }
-              },
-            },
-            'Suspender servidor',
-          ),
+      { class: 'hero-body' },
+      h('div', { class: 'hero-av sq' }, avatar(s.name, s.iconUrl, true)),
+      h(
+        'div',
+        { class: 'hero-info' },
+        h('h1', {}, s.name, s.tag ? h('span', { class: 'pill', style: 'margin-left:8px;vertical-align:middle' }, s.tag) : null),
+        h('div', { class: 'muted' }, s.ownerUsername ? ['dono ', h('button', { class: 'linkish', onclick: () => openUser(s.ownerId) }, `@${s.ownerUsername}`), ' · '] : '', copyBtn(s.id)),
+        h('div', { class: 'hero-pills' }, h('span', { class: 'pill' }, s.isPublic ? 'Público' : 'Privado'), s.suspendedAt ? h('span', { class: 'pill red' }, `Suspenso ${ago(s.suspendedAt)}`) : null, s.onlineCount ? h('span', { class: 'pill green' }, `${num(s.onlineCount)} online`) : null, ins?.liveVoice?.length ? h('span', { class: 'pill green' }, 'voz ao vivo') : null),
+        s.description ? h('div', { class: 'hero-status' }, s.description) : null,
+      ),
+      h('div', { class: 'hero-actions' }, action),
     ),
-    h('h2', {}, `Canais (${s.channels.length})`),
-    h('div', { class: 'list' }, s.channels.map((c) => h('div', { class: 'row' }, h('span', {}, c.type === 'voice' ? '🔊 ' : '# ', c.name, c.isPrivate ? h('span', { class: 'pill', style: 'margin-left:6px' }, 'privado') : null), h('span', { class: 'muted small' }, c.type === 'voice' ? 'voz' : `${num(c.messageCount)} mensagens`)))),
-    h('h2', {}, `Membros (${s.members.length}${s.memberCount > s.members.length ? ` de ${s.memberCount}` : ''})`),
-    h('div', { class: 'list' }, s.members.map((m) => h('div', { class: 'row', style: 'cursor:pointer', onclick: () => openUser(m.id) }, who(m), h('span', { class: 'muted small' }, banned(m.bannedUntil) ? 'suspenso' : `entrou ${ago(m.joinedAt)}`)))),
+  );
+
+  const stats = h(
+    'div',
+    { class: 'tiles' },
+    tile({ label: 'Membros', value: s.memberCount, animate: true, sub: ins ? `+${num(tot.joinsWeek)} na semana` : null, series: ins?.series?.joins }),
+    tile({ label: 'Online agora', value: s.onlineCount || 0, animate: true, sub: s.memberCount ? `${Math.round((100 * (s.onlineCount || 0)) / s.memberCount)}% dos membros` : null }),
+    tile({ label: 'Mensagens', value: s.messageCount, animate: true, sub: ins ? `${num(tot.messagesWeek)} nos últimos 7 dias` : null, series: ins?.series?.messages }),
+    tile({ label: 'Chamadas', value: ins ? tot.calls : '—', animate: true, sub: ins ? `${num(tot.music)} músicas pedidas` : 'aparece com o servidor novo', series: ins?.series?.calls }),
+    tile({ label: 'Canais', value: s.channels.length, animate: true, sub: ins ? `${num(tot.roles)} cargos` : null }),
+    tile({ label: 'Denúncias', value: ins ? tot.reports : '—', animate: true, tone: tot.reports ? 'alert' : '', sub: 'feitas dentro do servidor' }),
+  );
+
+  const overviewTab = () =>
+    h(
+      'div',
+      { class: 'grid2' },
+      h('div', { class: 'card' }, h('h3', {}, 'Servidor'), kv([['Id', h('span', {}, s.id, ' ', copyBtn(s.id, 'copiar'))], ['Dono', s.ownerUsername ? h('button', { class: 'linkish', onclick: () => openUser(s.ownerId) }, `${s.ownerName} (@${s.ownerUsername})`) : '—'], ['Criado em', `${date(s.createdAt)} (${ago(s.createdAt)})`], ['Visibilidade', s.isPublic ? 'Público' : 'Privado'], s.description ? ['Descrição', s.description] : null])),
+      h(
+        'div',
+        { class: 'card' },
+        h('h3', {}, 'Voz agora', ins?.liveVoice?.length ? h('span', {}, liveDot()) : null),
+        !ins
+          ? h('p', { class: 'muted' }, 'Aparece quando o servidor for atualizado.')
+          : ins.liveVoice.length
+            ? ins.liveVoice.map((c) => h('div', { class: 'live-call' }, h('div', { class: 'live-top' }, h('b', {}, `🔊 ${c.channelName}`), h('span', { class: 'pill green' }, `${c.users.length} na chamada`)), h('div', { class: 'faces' }, c.users.map((u) => h('button', { class: 'face', title: u.displayName, onclick: () => openUser(u.id) }, avatar(u.displayName, u.avatarUrl))))))
+            : h('p', { class: 'muted' }, 'Ninguém na voz agora.'),
+      ),
+    );
+
+  const activityTab = () => {
+    if (!ins) return h('div', { class: 'notice' }, 'Gráficos e ranking de membros aparecem quando o servidor for atualizado.');
+    return [
+      h(
+        'div',
+        { class: 'grid2' },
+        h('div', { class: 'card' }, h('h3', {}, 'Mensagens por dia', h('span', {}, '30 dias')), barChart(ins.series.messages, { unit: 'mensagens' })),
+        h('div', { class: 'card' }, h('h3', {}, 'Entradas na voz', h('span', {}, '30 dias')), barChart(ins.series.calls, { unit: 'entradas' })),
+        h('div', { class: 'card' }, h('h3', {}, 'Membros novos', h('span', {}, '30 dias')), barChart(ins.series.joins, { unit: 'membros novos' })),
+        h('div', { class: 'card' }, h('h3', {}, 'Horários mais movimentados', h('span', {}, '90 dias')), heatmap(ins.heatmap, 'mensagens')),
+      ),
+      h('div', { class: 'card', style: 'margin-top:12px' }, h('h3', {}, 'Quem mais conversa', h('span', {}, '30 dias')), ranked({ kind: 'users', unit: 'mensagens', items: ins.topMembers })),
+    ];
+  };
+
+  const channelsTab = () => {
+    const max = Math.max(1, ...s.channels.map((c) => c.messageCount || 0));
+    return h(
+      'div',
+      { class: 'card' },
+      s.channels.map((c) =>
+        h(
+          'div',
+          { class: 'row' },
+          h('div', { class: 'rank-main' }, h('span', {}, c.type === 'voice' ? '🔊 ' : '# ', c.name, c.isPrivate ? h('span', { class: 'pill', style: 'margin-left:6px' }, 'privado') : null), c.type !== 'voice' && h('div', { class: 'rank-bar' }, h('i', { style: `width:${((100 * (c.messageCount || 0)) / max).toFixed(1)}%` }))),
+          h('span', { class: 'muted small' }, c.type === 'voice' ? 'voz' : `${num(c.messageCount)} mensagens`),
+        ),
+      ),
+    );
+  };
+
+  const membersTab = () => {
+    const list = h('div', {});
+    const fill = (q) => {
+      const t = q.trim().toLowerCase();
+      const items = s.members.filter((m) => !t || (m.displayName || '').toLowerCase().includes(t) || (m.username || '').toLowerCase().includes(t));
+      list.replaceChildren(...(items.length ? items.map((m) => h('button', { class: 'row-btn', onclick: () => openUser(m.id) }, who(m), h('span', { class: 'muted small' }, banned(m.bannedUntil) ? 'suspenso' : `entrou ${ago(m.joinedAt)}`))) : [h('p', { class: 'muted' }, 'Ninguém com esse nome.')]));
+    };
+    fill('');
+    return h(
+      'div',
+      { class: 'card' },
+      h('div', { class: 'toolbar' }, h('input', { type: 'search', placeholder: 'Filtrar membros', oninput: (e) => fill(e.target.value) }), s.memberCount > s.members.length ? h('span', { class: 'muted small' }, `mostrando ${num(s.members.length)} de ${num(s.memberCount)}`) : null),
+      list,
+    );
+  };
+
+  render(
+    back('servers', 'Servidores'),
+    hero,
+    stats,
+    tabsView(
+      [
+        { id: 'overview', label: 'Resumo', render: overviewTab },
+        { id: 'activity', label: 'Atividade', render: activityTab },
+        { id: 'channels', label: 'Canais', render: channelsTab, count: s.channels.length },
+        { id: 'members', label: 'Membros', render: membersTab, count: s.memberCount },
+      ],
+      'overview',
+    ),
   );
 }
+
+// ---------- busca rápida (Ctrl+K) ----------
+
+const PAGES = [
+  ['overview', 'Visão geral'],
+  ['users', 'Usuários'],
+  ['users?tab=online', 'Usuários online'],
+  ['users?tab=banned', 'Contas suspensas'],
+  ['servers', 'Servidores'],
+  ['reports', 'Denúncias'],
+  ['feedback', 'Bugs e melhorias'],
+  ['metric/active', 'Pessoas ativas'],
+  ['metric/messages', 'Mensagens'],
+  ['metric/calls', 'Chamadas'],
+  ['metric/signups', 'Membros novos'],
+  ['blocklist', 'Termos proibidos'],
+  ['admins', 'Administradores'],
+  ['log', 'Registro'],
+];
+
+let palette = null;
+function closePalette() {
+  palette?.remove();
+  palette = null;
+}
+function openPalette() {
+  if (palette) return palette.querySelector('input').focus();
+  let items = [];
+  let sel = 0;
+  let timer;
+  let seqP = 0;
+  const list = h('div', { class: 'pal-list' });
+  const input = h('input', { placeholder: 'Buscar pessoa, servidor ou página…', type: 'search' });
+  const draw = () => {
+    list.replaceChildren(
+      ...(items.length
+        ? items.map((it, i) => {
+            const b = h('button', { class: i === sel ? 'pal-item on' : 'pal-item', onmouseenter: () => ((sel = i), mark()), onclick: () => pick(it) }, it.icon, h('div', { class: 'pal-text' }, h('b', {}, it.title), it.sub ? h('span', {}, it.sub) : null), h('span', { class: 'pal-kind' }, it.kind));
+            return b;
+          })
+        : [h('div', { class: 'pal-empty' }, input.value.trim() ? 'Nada encontrado.' : 'Digite para buscar.')]),
+    );
+  };
+  const mark = () => [...list.children].forEach((c, i) => c.classList.toggle('on', i === sel));
+  const pick = (it) => {
+    closePalette();
+    go(it.to);
+  };
+  const pagesFor = (q) => PAGES.filter(([, label]) => !q || label.toLowerCase().includes(q)).map(([to, label]) => ({ to, title: label, kind: 'página', icon: h('span', { class: 'pal-ico' }, '↪') }));
+  const search = async () => {
+    const q = input.value.trim();
+    const mine = ++seqP;
+    items = pagesFor(q.toLowerCase()).slice(0, q ? 4 : 8);
+    sel = 0;
+    draw();
+    if (q.length < 2) return;
+    const [us, ss] = await Promise.all([api('GET', `/admin/users?q=${encodeURIComponent(q)}&filter=all&offset=0`).catch(() => []), api('GET', `/admin/servers?q=${encodeURIComponent(q)}&offset=0`).catch(() => [])]);
+    if (mine !== seqP || !palette) return;
+    items = [
+      ...us.slice(0, 6).map((u) => ({ to: `users/${u.id}`, title: u.displayName || u.username, sub: `@${u.username}${u.email ? ` · ${u.email}` : ''}`, kind: 'pessoa', icon: avatar(u.displayName, u.avatarUrl) })),
+      ...ss.slice(0, 5).map((sv) => ({ to: `servers/${sv.id}`, title: sv.name, sub: `${num(sv.memberCount)} membros`, kind: 'servidor', icon: avatar(sv.name, sv.iconUrl, true) })),
+      ...items,
+    ];
+    draw();
+  };
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(search, 200);
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      sel = Math.min(items.length - 1, sel + 1);
+      mark();
+      list.children[sel]?.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      sel = Math.max(0, sel - 1);
+      mark();
+      list.children[sel]?.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Enter' && items[sel]) pick(items[sel]);
+    else if (e.key === 'Escape') closePalette();
+  });
+  palette = h('div', { class: 'pal', onmousedown: (e) => e.target === palette && closePalette() }, h('div', { class: 'pal-card' }, h('div', { class: 'pal-input' }, input, h('kbd', {}, 'Esc')), list));
+  document.body.append(palette);
+  search();
+  input.focus();
+}
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    palette ? closePalette() : openPalette();
+  } else if (e.key === '/' && !palette && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '') && $('#dialog').hidden) {
+    e.preventDefault();
+    openPalette();
+  }
+});
+$('#search-open')?.addEventListener('click', openPalette);
 
 // ---------- denúncias e bugs ----------
 
@@ -994,7 +1771,7 @@ async function admins() {
 
 // ---------- registro ----------
 
-const ACTIONS = { ban: 'Suspendeu', unban: 'Removeu suspensão', logout: 'Derrubou sessões', delete_messages: 'Apagou mensagens de', delete_user: 'Apagou a conta', delete_server: 'Apagou o servidor', delete_message: 'Apagou mensagem', report: 'Mudou denúncia', add_admin: 'Tornou admin', remove_admin: 'Tirou admin de', nsfw_confirm: 'Fixou conteúdo sensível no anexo', nsfw_reject: 'Disse que não é sensível o anexo' };
+const ACTIONS = { edit_profile: 'Editou o perfil de', block_term: 'Proibiu o termo', unblock_term: 'Liberou o termo', suspend_server: 'Suspendeu o servidor', unsuspend_server: 'Reativou o servidor', ban: 'Suspendeu', unban: 'Removeu suspensão', logout: 'Derrubou sessões', delete_messages: 'Apagou mensagens de', delete_user: 'Apagou a conta', delete_server: 'Apagou o servidor', delete_message: 'Apagou mensagem', report: 'Mudou denúncia', add_admin: 'Tornou admin', remove_admin: 'Tirou admin de', nsfw_confirm: 'Fixou conteúdo sensível no anexo', nsfw_reject: 'Disse que não é sensível o anexo' };
 
 async function log() {
   loading();
@@ -1017,11 +1794,101 @@ async function log() {
             h(
               'tbody',
               {},
-              items.map((l) => h('tr', {}, h('td', {}, date(l.createdAt)), h('td', {}, `@${l.adminUsername || '?'}`), h('td', {}, ACTIONS[l.action] || l.action), h('td', {}, ['ban', 'unban', 'logout', 'delete_messages', 'delete_user', 'add_admin', 'remove_admin'].includes(l.action) ? h('button', { class: 'linkish', onclick: () => openUser(l.target) }, l.target) : l.target), h('td', { style: 'white-space:normal' }, l.detail))),
+              items.map((l) => h('tr', {}, h('td', {}, date(l.createdAt)), h('td', {}, `@${l.adminUsername || '?'}`), h('td', {}, ACTIONS[l.action] || l.action), h('td', {}, ['ban', 'unban', 'logout', 'delete_messages', 'delete_user', 'add_admin', 'remove_admin', 'edit_profile'].includes(l.action) ? h('button', { class: 'linkish', onclick: () => openUser(l.target) }, l.target) : ['suspend_server', 'unsuspend_server'].includes(l.action) ? h('button', { class: 'linkish', onclick: () => openServer(l.target) }, l.target) : l.target), h('td', { style: 'white-space:normal' }, l.detail))),
             ),
           )
         : h('div', { class: 'empty' }, 'Nada ainda.'),
     ),
+  );
+}
+
+// ---------- termos proibidos ----------
+
+const SCOPE = {
+  names: ['Nomes', 'nome, @, apelido e nome de servidor'],
+  emails: ['Emails', 'email no cadastro e na conta'],
+  passwords: ['Senhas', 'senha no cadastro e ao trocar'],
+  all: ['Tudo', 'nomes, emails, senhas, bio, status e pronomes'],
+};
+
+async function blocklistPage() {
+  const seq = navSeq;
+  loading();
+  let terms;
+  try {
+    terms = await api('GET', '/admin/blocklist');
+  } catch {
+    if (alive(seq))
+      render(
+        h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'Termos proibidos'))),
+        h('div', { class: 'notice' }, 'A lista de termos proibidos aparece quando o servidor for atualizado.'),
+      );
+    return;
+  }
+  if (!alive(seq)) return;
+  const term = h('input', { placeholder: 'Termo, ex.: hitler', maxlength: 80 });
+  const scope = h('select', {}, Object.entries(SCOPE).map(([v, [label, hint]]) => h('option', { value: v }, `${label}: ${hint}`)));
+  const note = h('input', { placeholder: 'Por quê (opcional), ex.: nazismo', maxlength: 120 });
+  const add = async () => {
+    const t = term.value.trim();
+    if (!t) return term.focus();
+    if (await act(() => api('POST', '/admin/blocklist', { term: t, scope: scope.value, note: note.value.trim() }), 'Termo proibido.')) blocklistPage();
+  };
+  term.addEventListener('keydown', (e) => e.key === 'Enter' && add());
+  const filter = h('input', { type: 'search', placeholder: 'Filtrar a lista' });
+  const list = h('div', { class: 'terms' });
+  const draw = () => {
+    const f = filter.value.trim().toLowerCase();
+    const items = terms.filter((t) => !f || t.term.toLowerCase().includes(f) || (t.note || '').toLowerCase().includes(f));
+    list.replaceChildren(
+      ...(items.length
+        ? items.map((t) =>
+            h(
+              'div',
+              { class: 'term' },
+              h('div', {}, h('b', {}, t.term), h('span', { class: `pill ${t.scope === 'all' ? 'red' : 'violet'}`, style: 'margin-left:8px' }, SCOPE[t.scope]?.[0] || t.scope), t.note ? h('span', { class: 'muted small' }, ` ${t.note}`) : null),
+              h('div', { class: 'term-side' }, h('span', { class: 'muted small' }, t.createdByUsername ? `@${t.createdByUsername} · ${ago(t.createdAt)}` : 'lista inicial'), h('button', { class: 'btn ghost small danger', onclick: async () => (await ask({ title: `Liberar "${t.term}"`, message: 'Nomes, emails e senhas com esse termo voltam a ser aceitos.', confirm: 'Liberar', danger: true })) && (await act(() => api('DELETE', `/admin/blocklist/${t.id}`), 'Termo liberado.')) && blocklistPage() }, 'Liberar')),
+            ),
+          )
+        : [h('div', { class: 'empty' }, 'Nenhum termo.')]),
+    );
+  };
+  filter.addEventListener('input', draw);
+  draw();
+  const matches = h('div', {}, h('p', { class: 'muted' }, 'Procurando…'));
+  render(
+    h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'Termos proibidos'), h('span', { class: 'muted' }, 'Quem tentar usar um desses termos recebe "não é permitido no Line". Maiúsculas, acentos, espaços, pontos e números no lugar de letras não enganam: "H1tl3r" e "h.i.t.l.e.r" batem com "hitler".'))),
+    h('div', { class: 'card' }, h('h3', {}, 'Proibir um termo'), h('div', { class: 'term-form' }, term, scope, note, h('button', { class: 'btn primary', onclick: add }, 'Proibir')), h('p', { class: 'muted small', style: 'margin:8px 0 0' }, 'Dica: use a raiz da palavra ("pedofil" pega pedófilo, pedofilia…). Evite termos curtos ou comuns, que pegam nomes inocentes.')),
+    h('h2', {}, 'Quem já usa algum termo'),
+    matches,
+    h('h2', {}, `Lista (${terms.length})`),
+    h('div', { class: 'toolbar' }, filter),
+    h('div', { class: 'card' }, list),
+  );
+  let m;
+  try {
+    m = await api('GET', '/admin/blocklist/matches');
+  } catch (e) {
+    if (alive(seq)) matches.replaceChildren(h('p', { class: 'error' }, e.message));
+    return;
+  }
+  if (!alive(seq)) return;
+  matches.replaceChildren(
+    m.users.length || m.servers.length
+      ? h(
+          'div',
+          { class: 'card' },
+          m.users.map((u) =>
+            h(
+              'button',
+              { class: 'row-btn', onclick: () => openUser(u.id) },
+              who(u),
+              h('span', {}, banned(u.bannedUntil) ? h('span', { class: 'pill red' }, 'suspenso') : null, (u.fields || []).map((f) => h('span', { class: 'pill sun' }, f)), h('span', { class: 'muted small' }, ' abrir ficha →')),
+            ),
+          ),
+          m.servers.map((sv) => h('button', { class: 'row-btn', onclick: () => openServer(sv.id) }, h('div', { class: 'who' }, avatar(sv.name, sv.iconUrl, true), h('div', {}, h('b', {}, sv.name), h('span', {}, 'servidor'))), h('span', { class: 'muted small' }, 'abrir ficha →'))),
+        )
+      : h('div', { class: 'card' }, h('p', { class: 'muted', style: 'margin:0' }, 'Ninguém usa nenhum termo da lista agora.')),
   );
 }
 

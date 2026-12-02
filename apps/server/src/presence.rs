@@ -6,6 +6,8 @@ struct Entry {
     sockets: HashSet<Sid>,
     /// Sockets que reportaram inatividade (sem mouse/teclado há um tempo).
     idle_sockets: HashSet<Sid>,
+    /// Por onde cada conexão entrou: (cliente, sistema). Só para o painel admin.
+    clients: HashMap<Sid, crate::clients::ClientInfo>,
 }
 
 /// Guarda em memória quem está conectado. A presença final combina:
@@ -33,6 +35,7 @@ impl PresenceTracker {
         };
         entry.sockets.remove(&sid);
         entry.idle_sockets.remove(&sid);
+        entry.clients.remove(&sid);
         if entry.sockets.is_empty() {
             self.entries.remove(user_id);
             return true;
@@ -57,6 +60,45 @@ impl PresenceTracker {
             .filter(|(_, e)| !e.sockets.is_empty())
             .map(|(id, _)| id.clone())
             .collect()
+    }
+
+    pub fn set_client(&mut self, user_id: &str, sid: Sid, client: crate::clients::ClientInfo) {
+        if let Some(entry) = self.entries.get_mut(user_id) {
+            entry.clients.insert(sid, client);
+        }
+    }
+
+    /// Por onde a conta está conectada agora (uma linha por conexão).
+    pub fn clients_of(&self, user_id: &str) -> Vec<(crate::clients::ClientInfo, bool)> {
+        self.entries
+            .get(user_id)
+            .map(|e| {
+                e.clients
+                    .iter()
+                    .map(|(sid, c)| (c.clone(), e.idle_sockets.contains(sid)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Quantas pessoas online agora por cliente (uma pessoa conta em cada cliente que tem aberto).
+    pub fn client_counts(&self) -> HashMap<&'static str, usize> {
+        let mut out: HashMap<&'static str, usize> = HashMap::new();
+        for e in self.entries.values().filter(|e| !e.sockets.is_empty()) {
+            let set: HashSet<&'static str> = e.clients.values().map(|c| c.client).collect();
+            for c in set {
+                *out.entry(c).or_default() += 1;
+            }
+        }
+        out
+    }
+
+    /// Conexões abertas da conta agora (abas, apps) e quantas estão ociosas. Usado pelo painel admin.
+    pub fn connections(&self, user_id: &str) -> (usize, usize) {
+        self.entries
+            .get(user_id)
+            .map(|e| (e.sockets.len(), e.idle_sockets.len()))
+            .unwrap_or((0, 0))
     }
 
     pub fn resolve(&self, user_id: &str, status: &str) -> &'static str {

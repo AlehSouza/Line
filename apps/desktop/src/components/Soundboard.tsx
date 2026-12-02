@@ -492,7 +492,7 @@ function SoundTile({
           "absolute top-0.5 right-0.5 rounded p-0.5 transition-opacity",
           favorite
             ? "text-sun opacity-100"
-            : "text-muted opacity-0 group-hover:opacity-100 hover:text-fg",
+            : "text-muted opacity-0 group-hover:opacity-100 hover:text-fg max-md:opacity-100",
         )}
       >
         <Icons.Star size={12} className={favorite ? "fill-current" : ""} />
@@ -600,7 +600,7 @@ export function SoundboardSettings({ serverId }: { serverId: string }) {
                   <span className="text-muted">Conta excluída</span>
                 )}
               </span>
-              <span className="flex justify-end gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+              <span className="flex justify-end gap-1 opacity-0 transition-opacity group-hover:opacity-100 max-md:opacity-100">
                 <button
                   title="Ouvir"
                   onClick={() => previewSound(s.url, s.volume)}

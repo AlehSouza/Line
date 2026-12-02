@@ -234,6 +234,9 @@ impl App {
 
 #[derive(Debug)]
 struct Unauthorized;
+
+#[derive(Clone)]
+struct ClientVersion(Option<String>);
 impl std::fmt::Display for Unauthorized {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("unauthorized")
@@ -245,12 +248,18 @@ async fn authenticate(
     State(app): State<AppRef>,
     TryData(auth): TryData<Value>,
 ) -> Result<(), Unauthorized> {
+    let auth = auth.ok();
     let token = auth
-        .ok()
+        .as_ref()
         .and_then(|a| a.get("token").and_then(|t| t.as_str()).map(String::from));
     let user_id = token
         .and_then(|t| app.user_from_token(&t))
         .ok_or(Unauthorized)?;
+    // Versão do app desktop (só para o painel admin saber por onde a pessoa entra).
+    let version = auth
+        .as_ref()
+        .and_then(|a| a.get("version").and_then(|v| v.as_str()).map(String::from));
+    s.extensions.insert(ClientVersion(version));
     s.extensions.insert(UserId(user_id));
     Ok(())
 }
@@ -270,7 +279,15 @@ async fn on_connect(
         for server_id in q.server_ids_of(&user_id) {
             s.join(server_room(&server_id));
         }
-        let came_online = lock(&app.store.presence).connect(&user_id, s.id);
+        let version = s.extensions.get::<ClientVersion>().and_then(|v| v.0);
+        let client = crate::clients::classify(&s.req_parts().headers, version.as_deref());
+        q.touch_client(&user_id, &client);
+        let came_online = {
+            let mut presence = lock(&app.store.presence);
+            let came = presence.connect(&user_id, s.id);
+            presence.set_client(&user_id, s.id, client);
+            came
+        };
         if let Some(me) = q.self_user(&user_id) {
             let _ = s.emit("ready", &json!({ "user": me }));
         }
@@ -455,6 +472,17 @@ async fn voice_join(
     if !has(p, perms::CONNECT) {
         let _ = ack.send(&json!({ "ok": false, "error": "Você não tem permissão para entrar neste canal de voz" }));
         return;
+    }
+    // Limite de pessoas: quem tem "Mover membros" passa direto, e quem foi movido por um moderador também.
+    if channel.user_limit > 0 {
+        let mut voice = lock(&app.voice);
+        let moved = voice.take_move_pass(&me, &channel.id);
+        let full = voice.count_in_channel(&channel.id, &me) >= channel.user_limit as usize;
+        drop(voice);
+        if full && !moved && !has(p, perms::MOVE_MEMBERS) {
+            let _ = ack.send(&json!({ "ok": false, "full": true, "error": "Este canal de voz está cheio" }));
+            return;
+        }
     }
 
     let current = lock(&app.voice).get(&me).cloned();
@@ -699,6 +727,7 @@ async fn voice_moderate(
             if let Some(to) =
                 to.filter(|c| c.id != entry.state.channel_id && q.can_access(target, &c.id))
             {
+                lock(&app.voice).grant_move_pass(target, &to.id);
                 app.to_socket(entry.sid, "voice:move", &json!({ "channelId": to.id }));
             }
         }

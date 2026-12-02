@@ -249,8 +249,32 @@ export async function startNativeScreen(
     pausedAt = null;
   };
 
+  // Tela parada: o Windows só manda quadro quando algo muda na tela (o mouse passando, por exemplo).
+  // Num monitor sem movimento (o Line aberto em outro), quem assistia ficava no carregando até o
+  // mouse passar por lá, e quem entrava para assistir depois não recebia imagem nenhuma. Guarda o
+  // último quadro e repete ele 10 vezes por segundo enquanto não chega outro.
+  let held: VideoFrame | null = null;
+  let heldAt = 0;
+  const REPEAT_AFTER_MS = 150;
+  const hold = (frame: VideoFrame) => {
+    held?.close();
+    held = frame.clone();
+    heldAt = performance.now();
+  };
+  const writeRepeat = () => {
+    if (!held || !last || stopped || pauseTimer) return;
+    const now = performance.now();
+    if (now - heldAt < REPEAT_AFTER_MS) return;
+    if ((videoWriter.desiredSize ?? 1) <= 0) return;
+    const timestamp = nextClock(last.ts + (now - last.at) * 1000);
+    const frame = new VideoFrame(held, { timestamp });
+    void videoWriter.write(frame).catch(() => frame.close());
+  };
+  const repeatTimer = setInterval(writeRepeat, 100);
+
   // A memória compartilhada pode chegar antes da resposta do comando: guarda e confere depois.
   const pendingBuffers: { session: number; buf: ArrayBuffer; data: { header: number; slotSize: number } }[] = [];
+  const pendingFrames: WebviewMessageEvent[] = [];
   const onBuffer = (e: SharedBufferEvent) => {
     const d = e.additionalData as { lineScreen?: string; session: number; header: number; slotSize: number } | null;
     if (d?.lineScreen !== 'buffer') return;
@@ -274,7 +298,14 @@ export async function startNativeScreen(
       ch: number;
       data: string;
     } | null;
-    if (!m?.lineScreen || m.session !== session || stopped) return;
+    if (!m?.lineScreen || stopped) return;
+    // O primeiro quadro chega antes da resposta do screen_start. Antes ele era jogado fora e, com a
+    // tela parada, não vinha outro: guarda e entrega quando a sessão for conhecida.
+    if (!session) {
+      if (m.lineScreen === 'frame') pendingFrames.push(e);
+      return;
+    }
+    if (m.session !== session) return;
     if (m.lineScreen === 'frame') {
       if (!buffer) return;
       const flags = new Uint32Array(buffer, 0, layout.header / 4);
@@ -320,6 +351,7 @@ export async function startNativeScreen(
           } else resizeSince = null;
         } else resizeSince = null;
         last = { w, h, ts, at: performance.now() };
+        hold(frame);
         first?.({ w, h });
         first = null;
         // Encoder atrasado: descarta em vez de acumular (latência baixa vale mais que todo quadro).
@@ -358,6 +390,10 @@ export async function startNativeScreen(
     if (stopped) return;
     stopped = true;
     resume();
+    clearInterval(repeatTimer);
+    held?.close();
+    held = null;
+    pendingFrames.length = 0;
     wv.removeEventListener('sharedbufferreceived', onBuffer as never);
     wv.removeEventListener('message', onMessage as never);
     if (!keepCapture) stopping = invoke('screen_stop').catch(() => {});
@@ -379,6 +415,8 @@ export async function startNativeScreen(
       layout = pendingBuffers[i].data;
     }
     pendingBuffers.length = 0;
+    const early = pendingFrames.splice(0);
+    for (const ev of early) onMessage(ev);
     const size = await Promise.race([
       firstFrame,
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error('sem quadros')), 8000)),

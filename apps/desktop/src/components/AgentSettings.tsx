@@ -595,7 +595,7 @@ export function SmartReplies({ serverId }: { serverId: string }) {
                   <span className="flex-1" />
                   <L.ChevronDown size={15} className="shrink-0 text-muted" />
                 </button>
-                <button type="button" title="Apagar" onClick={() => remove(i)} className="rounded p-1 text-muted opacity-0 group-hover:opacity-100 hover:bg-hover hover:text-danger">
+                <button type="button" title="Apagar" onClick={() => remove(i)} className="rounded p-1 text-muted opacity-0 group-hover:opacity-100 hover:bg-hover hover:text-danger max-md:opacity-100">
                   <L.Trash2 size={15} />
                 </button>
               </div>

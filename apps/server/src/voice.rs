@@ -60,6 +60,8 @@ pub struct VoiceRegistry {
     statuses: HashMap<String, String>,
     /// Último efeito sonoro de cada pessoa (para ninguém metralhar a chamada).
     last_sound: HashMap<String, std::time::Instant>,
+    /// Quem foi movido por um moderador para um canal: entra mesmo se ele estiver cheio.
+    move_passes: HashMap<String, String>,
 }
 
 impl VoiceRegistry {
@@ -181,6 +183,27 @@ impl VoiceRegistry {
             .iter()
             .map(|(c, s)| (c.clone(), s.clone()))
             .collect()
+    }
+
+    /// Libera a próxima entrada da pessoa nesse canal mesmo com o limite cheio (movida por moderador).
+    pub fn grant_move_pass(&mut self, user_id: &str, channel_id: &str) {
+        self.move_passes
+            .insert(user_id.to_string(), channel_id.to_string());
+    }
+
+    /// Usa (e apaga) a liberação de entrada da pessoa; true se era para esse canal.
+    pub fn take_move_pass(&mut self, user_id: &str, channel_id: &str) -> bool {
+        self.move_passes
+            .remove(user_id)
+            .is_some_and(|c| c == channel_id)
+    }
+
+    /// Quantas pessoas estão no canal, sem contar `except`.
+    pub fn count_in_channel(&self, channel_id: &str, except: &str) -> usize {
+        self.by_user
+            .values()
+            .filter(|e| e.state.channel_id == channel_id && e.state.user_id != except)
+            .count()
     }
 
     pub fn in_channel(&self, channel_id: &str) -> Vec<VoiceState> {

@@ -222,6 +222,9 @@ export function ChannelSidebar({ serverId }: { serverId: string }) {
               )}
             </span>
             <span className={cx('truncate', hasUnread && 'font-semibold', canChannels && 'group-hover:pr-5')}>{c.type === 'thread' ? withoutCardCodes(mentionsToText(c.name, c.serverId)) : c.name}</span>
+            {c.type === 'voice' && !!c.userLimit && (
+              <VoiceLimit channelId={c.id} limit={c.userLimit} className={cx(canChannels && 'group-hover:hidden')} />
+            )}
             {muted && <MutedIcon className={cx(canChannels && 'group-hover:hidden')} />}
             {mentions > 0 && <MentionBadge count={mentions} className={cx('ml-auto', canChannels && 'group-hover:hidden')} />}
           </button>
@@ -229,7 +232,7 @@ export function ChannelSidebar({ serverId }: { serverId: string }) {
           {c.type === 'voice' && (
             <CallTimer
               channelId={c.id}
-              className={cx('pointer-events-none absolute top-1/2 right-2 -translate-y-1/2', canChannels && 'group-hover:hidden')}
+              className={cx('pointer-events-none absolute top-1/2 -translate-y-1/2', c.userLimit ? 'right-[4.25rem]' : 'right-2', canChannels && 'group-hover:hidden')}
             />
           )}
           {canChannels && (
@@ -436,9 +439,9 @@ export function ChannelSidebar({ serverId }: { serverId: string }) {
                   <button
                     title="Editar categoria"
                     onClick={() => actions.openModal({ kind: 'edit-category', categoryId: cat.id })}
-                    className="hidden text-muted group-hover:block hover:text-fg"
+                    className="hidden text-muted group-hover:block hover:text-fg max-md:block"
                   >
-                    <Icons.Settings size={13} />
+                    <Icons.Settings size={15} />
                   </button>
                   {!cat.base && (
                     <button
@@ -554,5 +557,26 @@ function MenuItem({
       {children}
       {icon}
     </button>
+  );
+}
+
+/** Canal de voz com limite: contador "02 / 05" à direita do nome; o lado do limite fica em destaque quando lota. */
+function VoiceLimit({ channelId, limit, className }: { channelId: string; limit: number; className?: string }) {
+  const count = useVoice((v) => Object.values(v.states).filter((st) => st.channelId === channelId).length);
+  const full = count >= limit;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return (
+    <span
+      title={full ? 'Canal cheio' : `${count} de ${limit} pessoas`}
+      className={cx('ml-auto flex h-5 shrink-0 overflow-hidden rounded-md border border-edge text-[11px] leading-none font-semibold tabular-nums', className)}
+    >
+      <span className={cx('flex items-center bg-rail pr-2 pl-1.5', full ? 'text-fg' : 'text-soft')}>{pad(count)}</span>
+      <span
+        className={cx('-ml-1.5 flex items-center pr-1.5 pl-2', full ? 'bg-accent text-white' : 'bg-accent/20 text-fg')}
+        style={{ clipPath: 'polygon(6px 0, 100% 0, 100% 100%, 0 100%)' }}
+      >
+        {pad(limit)}
+      </span>
+    </span>
   );
 }

@@ -289,6 +289,8 @@ export interface Channel {
   interactRoleIds?: string[];
   /** Só canal de voz: fundo da área da chamada, igual para todos. */
   look?: ChannelLook | null;
+  /** Só canal de voz: máximo de pessoas conectadas; ausente ou 0 = sem limite. */
+  userLimit?: number;
   /** Só para dm / group_dm. */
   recipients?: PublicUser[];
   /** Dono da DM em grupo ou quem criou a thread. */

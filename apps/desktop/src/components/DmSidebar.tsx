@@ -89,7 +89,7 @@ export function DmSidebar() {
           </span>
           {muted && <MutedIcon />}
           {!!count && <MentionBadge count={count} />}
-          {prefs.pinned.includes(dm.id) && <Icons.Pin size={14} className={cx('shrink-0 text-muted', isGroup && 'group-hover:invisible')} />}
+          {prefs.pinned.includes(dm.id) && <Icons.Pin size={14} className={cx('shrink-0 text-muted', isGroup && 'group-hover:invisible max-md:invisible')} />}
         </button>
         {isGroup && (
           <button
@@ -97,7 +97,7 @@ export function DmSidebar() {
             onClick={async () => {
               if (await confirmDialog({ title: 'Sair do grupo', message: 'Você deixa de receber as mensagens deste grupo.', confirmLabel: 'Sair', danger: true })) await api.leaveGroup(dm.id).catch(showError);
             }}
-            className="absolute top-1/2 right-2 hidden -translate-y-1/2 text-muted group-hover:block hover:text-danger"
+            className="absolute top-1/2 right-2 hidden -translate-y-1/2 text-muted group-hover:block hover:text-danger max-md:block"
           >
             <Icons.X size={16} />
           </button>

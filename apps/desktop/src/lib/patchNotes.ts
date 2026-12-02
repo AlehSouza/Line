@@ -58,9 +58,19 @@ export const PATCH_NOTES: PatchNote[] = [
     intro: 'Ficou mais fácil achar quem está na chamada.',
     highlights: [
       {
+        icon: 'headphones',
+        title: 'Limite de pessoas no canal de voz',
+        text: 'Em Editar canal, escolha quantas pessoas podem ficar no canal de voz ao mesmo tempo, de 1 a 99, ou deixe sem limite. A lista de canais mostra quantos lugares já estão ocupados (como 2/5) e, com o canal cheio, aparece um aviso no topo. Quem pode mover membros continua entrando e pode levar outras pessoas para lá.',
+      },
+      {
         icon: 'monitor',
         title: 'Transmissões que aguentam a sala cheia',
         text: 'Em chamadas com três pessoas ou mais, a sua tela chega para todo mundo com a mesma qualidade, sem pesar mais na sua internet nem no seu computador a cada pessoa que entra para assistir.',
+      },
+      {
+        icon: 'sparkles',
+        title: 'Emojis com dois pontos',
+        text: 'Digite dois pontos e o começo do nome do emoji, em português ou em inglês (como :chave: ou :key:), e escolha na lista com as setas, Enter ou Tab. Se fechar com dois pontos, o emoji entra sozinho.',
       },
       {
         icon: 'headphones',
@@ -86,6 +96,16 @@ export const PATCH_NOTES: PatchNote[] = [
     improvements: [
       {
         icon: 'shield',
+        title: 'Nomes que ferem as regras',
+        text: 'Nomes, apelidos, nomes de servidor e emails com termos de ódio ou crimes, como apologia ao nazismo ou à pedofilia, não são mais aceitos. Perfis assim podem ser corrigidos pela moderação.',
+      },
+      {
+        icon: 'wrench',
+        title: 'Editar canal de voz mais organizado',
+        text: 'A classificação indicativa agora é a primeira opção do canal de voz, e quem pode ver e quem pode falar ganharam uma aba própria, Permissões.',
+      },
+      {
+        icon: 'shield',
         title: 'Confirme seu email',
         text: 'Quem cria a conta com email recebe um link para confirmar o endereço. Enquanto não confirmar, um aviso no topo e a página Minha conta deixam você pedir o link de novo, e assim fica mais fácil recuperar o acesso se esquecer a senha.',
       },
@@ -94,8 +114,28 @@ export const PATCH_NOTES: PatchNote[] = [
         title: 'Suas coisas guardadas com mais segurança',
         text: 'Mensagens, fotos e arquivos agora ganham todo dia uma cópia de segurança extra, guardada em outro lugar e protegida, para que nada se perca mesmo se algo der errado.',
       },
+      {
+        icon: 'mouse',
+        title: 'Toque e segure no celular',
+        text: 'No navegador do celular, tocar e segurar numa mensagem, pessoa, canal, servidor ou conversa abre as mesmas opções do clique direito do computador, inclusive no iPhone.',
+      },
+      {
+        icon: 'window',
+        title: 'Menus que cabem na tela do celular',
+        text: 'No celular os menus sobem de baixo da tela, com botões maiores para o dedo e rolagem quando são longos. As opções que antes ficavam dentro de outro menu ao lado agora abrem logo abaixo.',
+      },
+      {
+        icon: 'eye',
+        title: 'Botões que só apareciam com o mouse',
+        text: 'No celular ficam sempre à vista os botões que antes só surgiam passando o mouse: mais opções nos quadros da chamada, sair de grupo, editar categoria, reagir na Conversa, favoritar e ouvir sons, tirar música da fila e outros.',
+      },
     ],
     fixes: [
+      {
+        icon: 'monitor',
+        title: 'Tela de outro monitor aparece na hora',
+        text: 'Ao transmitir um monitor diferente daquele onde o Line está aberto, a imagem já aparece para quem assiste, sem precisar passar o mouse por ela. Telas paradas também continuam visíveis para quem entra para assistir depois.',
+      },
       {
         icon: 'mouse',
         title: 'Submenus que não fogem do mouse',
@@ -105,6 +145,11 @@ export const PATCH_NOTES: PatchNote[] = [
         icon: 'shield',
         title: 'Atualizar o app tira você da chamada',
         text: 'Enquanto a versão nova baixa, você continua usando o Line e segue na chamada normalmente. Só na hora de instalar você sai da chamada de verdade (microfone, câmera e tela param e todos veem), e quando o Line reabre ele volta para onde você estava.',
+      },
+      {
+        icon: 'refresh',
+        title: 'Sem internet, o Line espera por você',
+        text: 'Se a sua internet cair enquanto o Line abre, ele fica na tela de carregando tentando reconectar sozinho, sem pedir login de novo. Assim que a conexão volta, você entra direto onde estava.',
       },
     ],
   },

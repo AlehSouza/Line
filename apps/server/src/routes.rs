@@ -378,6 +378,18 @@ pub(crate) fn client_ip(headers: &HeaderMap) -> Option<String> {
 
 async fn register(State(app): S, headers: HeaderMap, b: Bytes) -> Res {
     let input = body::<validate::Register>(&b)?.check()?;
+    {
+        use crate::blocklist::Field;
+        let bl = &app.blocklist;
+        bl.check(&input.username, Field::Name)?;
+        if let Some(name) = &input.display_name {
+            bl.check(name, Field::Name)?;
+        }
+        if let Some(email) = &input.email {
+            bl.check(email, Field::Email)?;
+        }
+        bl.check(&input.password, Field::Password)?;
+    }
     let ip = client_ip(&headers);
     if let Some(turnstile) = &app.turnstile {
         let token = input.captcha_token.as_deref().unwrap_or_default();
@@ -630,7 +642,13 @@ async fn google_callback(
             let Some(email) = email else {
                 return fail("Sua conta do Google não tem um email verificado.");
             };
-            let base = crate::google::username_base(&profile);
+            if app.blocklist.hits(&email, crate::blocklist::Field::Email) {
+                return fail("Esse email não pode ser usado no Line.");
+            }
+            let mut base = crate::google::username_base(&profile);
+            if app.blocklist.hits(&base, crate::blocklist::Field::Name) {
+                base = "usuario".into();
+            }
             let mut username = base.clone();
             let mut n = 1;
             while q.user_by_username(&username).is_some() {
@@ -641,7 +659,7 @@ async fn google_callback(
                 .name
                 .as_deref()
                 .map(|n| n.trim().chars().take(32).collect::<String>())
-                .filter(|n| !n.is_empty())
+                .filter(|n| !n.is_empty() && !app.blocklist.hits(n, crate::blocklist::Field::Name))
                 .unwrap_or_else(|| username.clone());
             // Sem senha: o hash "google" nunca confere. Dá para criar uma pelo "Esqueci minha senha".
             let user = q.create_user(&username, Some(&email), &display, "google");
@@ -807,6 +825,7 @@ async fn reset_info(State(app): S, Query(qs): Query<HashMap<String, String>>) ->
 /// Define a senha nova a partir do token do email (vale uma vez, por 30 minutos).
 async fn reset_password(State(app): S, b: Bytes) -> Res {
     let input = body::<validate::ResetPassword>(&b)?.check()?;
+    app.blocklist.check(&input.new_password, crate::blocklist::Field::Password)?;
     let token_hash = reset_token_hash(&input.token);
     let expired = || validation("Esse link expirou ou já foi usado. Peça um novo.");
     let user_id = app
@@ -1147,6 +1166,12 @@ async fn delete_me(State(app): S, Me(me): Me, b: Bytes) -> Res {
 
 async fn update_account(State(app): S, Me(me): Me, b: Bytes) -> Res {
     let input = body::<validate::UpdateAccount>(&b)?.check()?;
+    if let Some(name) = &input.username {
+        app.blocklist.check(name, crate::blocklist::Field::Name)?;
+    }
+    if let Some(Some(email)) = &input.email {
+        app.blocklist.check(email, crate::blocklist::Field::Email)?;
+    }
     let code_hash = check_identity(&app, &me, input.current_password.clone(), &input.code).await?;
     let q = app.store.q();
     if let Some(name) = &input.username
@@ -1190,6 +1215,7 @@ async fn update_account(State(app): S, Me(me): Me, b: Bytes) -> Res {
 
 async fn change_password(State(app): S, Me(me): Me, b: Bytes) -> Res {
     let input = body::<validate::ChangePassword>(&b)?.check()?;
+    app.blocklist.check(&input.new_password, crate::blocklist::Field::Password)?;
     let code_hash = check_identity(&app, &me, input.current_password, &input.code).await?;
     let password = input.new_password;
     let hash = tokio::task::spawn_blocking(move || auth::hash_password(&password))
@@ -1215,6 +1241,15 @@ async fn change_password(State(app): S, Me(me): Me, b: Bytes) -> Res {
 
 async fn update_me(State(app): S, Me(me): Me, b: Bytes) -> Res {
     let p = body::<validate::UpdateProfile>(&b)?.check()?;
+    {
+        use crate::blocklist::Field;
+        if let Some(name) = &p.display_name {
+            app.blocklist.check(name, Field::Name)?;
+        }
+        for t in [p.bio.as_deref(), p.pronouns.as_deref(), p.custom_status.as_ref().and_then(|s| s.as_deref())].into_iter().flatten() {
+            app.blocklist.check(t, Field::Text)?;
+        }
+    }
     let q = app.store.q();
     for id in [&p.avatar_id, &p.banner_id].into_iter().flatten().flatten() {
         if !q.own_image(&me, id) {
@@ -1403,6 +1438,10 @@ async fn discover(State(app): S, Me(me): Me, Query(qs): Query<HashMap<String, St
 
 async fn create_server(State(app): S, Me(me): Me, b: Bytes) -> Res {
     let input = body::<validate::CreateServer>(&b)?.check()?;
+    app.blocklist.check(&input.name, crate::blocklist::Field::Name)?;
+    if let Some(d) = &input.description {
+        app.blocklist.check(d, crate::blocklist::Field::Text)?;
+    }
     let server = app.store.q().create_server(
         &me,
         &input.name,
@@ -1449,6 +1488,12 @@ async fn update_server(State(app): S, Me(me): Me, Path(id): Path<String>, b: Byt
     let q = app.store.q();
     require_perm(&q, &id, &me, perms::MANAGE_SERVER)?;
     let p = body::<validate::UpdateServer>(&b)?.check()?;
+    for n in [p.name.as_deref(), p.tag.as_deref()].into_iter().flatten() {
+        app.blocklist.check(n, crate::blocklist::Field::Name)?;
+    }
+    if let Some(d) = &p.description {
+        app.blocklist.check(d, crate::blocklist::Field::Text)?;
+    }
     if let Some(show) = p.show_owner_badge {
         if q.server(&id).is_none_or(|s| s.owner_id != me) {
             return Err(forbidden(
@@ -1602,6 +1647,9 @@ async fn update_member(
         return Err(not_found("Membro"));
     }
     let nickname = body::<validate::UpdateMember>(&b)?.check()?;
+    if let Some(n) = &nickname {
+        app.blocklist.check(n, crate::blocklist::Field::Name)?;
+    }
     let p = q.permissions(&id, &me);
     if target == me {
         if !has(p, perms::CHANGE_NICKNAME) && !has(p, perms::MANAGE_NICKNAMES) {
@@ -2405,6 +2453,15 @@ async fn update_channel(State(app): S, Me(me): Me, Path(id): Path<String>, b: By
             return Err(bad_request("Só canais de voz têm fundo próprio"));
         }
         q.set_channel_look(&channel.id, clean_channel_look(look.as_ref()).as_ref());
+    }
+    if let Some(limit) = p.user_limit {
+        if channel.kind != "voice" {
+            return Err(bad_request("Só canais de voz têm limite de pessoas"));
+        }
+        if limit > 99 {
+            return Err(bad_request("O limite vai de 0 (sem limite) a 99 pessoas"));
+        }
+        q.set_channel_user_limit(&channel.id, limit);
     }
     let updated = q.update_channel(
         &channel.id,

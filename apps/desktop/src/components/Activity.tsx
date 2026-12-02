@@ -312,7 +312,7 @@ export function GamesSection() {
                 <button
                   title="Tirar da lista"
                   onClick={() => void patch({ name: g.name, remove: true })}
-                  className="rounded p-1.5 text-muted opacity-0 group-hover:opacity-100 hover:bg-hover hover:text-danger"
+                  className="rounded p-1.5 text-muted opacity-0 group-hover:opacity-100 hover:bg-hover hover:text-danger max-md:opacity-100"
                 >
                   <Icons.Trash size={15} />
                 </button>

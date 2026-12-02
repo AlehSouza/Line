@@ -531,3 +531,70 @@ html.line-lite-blur *::after {
 }
 /* Emoji subindo do efeito sonoro: some (a borda roxa já mostra quem tocou). */
 html.line-lite-sound .line-sound-rise { display: none !important; }
+
+/*
+ * Celular: tocar e segurar abre o menu do Line (o mesmo do clique direito), então o toque
+ * longo não pode selecionar texto nem abrir o balão do sistema. Campos de texto seguem normais.
+ */
+@media (pointer: coarse) {
+  body {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  input,
+  textarea,
+  [contenteditable='true'],
+  [contenteditable='true'] * {
+    -webkit-touch-callout: default;
+    -webkit-user-select: text;
+    user-select: text;
+  }
+}
+
+/*
+ * Celular: menus (clique direito, toque longo, "Mais opções") viram uma folha que sobe de
+ * baixo da tela, com a largura toda, itens maiores para o dedo e rolagem quando passam da
+ * tela. Submenus abrem embaixo do item, dentro da própria folha.
+ */
+@media (max-width: 767px) {
+  .line-sheet {
+    left: 0 !important;
+    right: 0 !important;
+    top: auto !important;
+    bottom: 0 !important;
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    max-height: 78dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-width: 1px 0 0 !important;
+    border-radius: 16px 16px 0 0 !important;
+    padding: 10px 10px calc(10px + env(safe-area-inset-bottom)) !important;
+    font-size: 15px !important;
+    box-shadow: 0 -12px 40px rgb(0 0 0 / 0.55) !important;
+    animation: line-sheet-up 0.18s ease-out;
+  }
+  /* Botões redondos (size-*, rounded-full) ficam como estão: círculo continua círculo. */
+  .line-sheet button:not(.rounded-full):not([class*='size-']) {
+    min-height: 44px;
+  }
+  .line-sheet .line-sub {
+    position: static !important;
+    top: auto !important;
+    width: auto !important;
+    padding: 0 0 4px 12px !important;
+  }
+  .line-sheet .line-sub > div {
+    width: auto !important;
+    max-height: none !important;
+    box-shadow: none !important;
+  }
+}
+@keyframes line-sheet-up {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+}

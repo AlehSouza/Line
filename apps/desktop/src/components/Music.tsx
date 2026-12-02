@@ -604,7 +604,7 @@ function Playlist({ m, dj }: { m: LiveMusic; dj: boolean }) {
                 {formatDuration(t.duration)} • {displayNameIn(st, m.serverId, t.addedBy)}
               </p>
             </div>
-            <span className="hidden shrink-0 items-center group-hover:flex">
+            <span className="hidden shrink-0 items-center group-hover:flex max-md:flex">
               {canRemove && (
                 <button title="Tirar da fila" onClick={() => musicControl({ channelId: m.channelId, action: 'remove', uid: t.uid })} className="p-0.5 text-muted hover:text-danger">
                   <L.Trash2 size={13} />

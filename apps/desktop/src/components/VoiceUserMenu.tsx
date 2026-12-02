@@ -224,7 +224,7 @@ export function VoiceUserMenu({
       <div
         ref={ref}
         style={pos}
-        className="fixed z-50 w-60 space-y-0.5 rounded-lg border border-edge bg-rail p-1.5 text-sm shadow-2xl"
+        className="line-sheet fixed z-50 w-60 space-y-0.5 rounded-lg border border-edge bg-rail p-1.5 text-sm shadow-2xl"
         onContextMenu={(e) => e.preventDefault()}
       >
         {isMe ? (
@@ -274,7 +274,7 @@ export function VoiceUserMenu({
     <div
       ref={ref}
       style={pos}
-      className="fixed z-50 w-60 space-y-0.5 rounded-lg border border-edge bg-rail p-1.5 text-sm shadow-2xl"
+      className="line-sheet fixed z-50 w-60 space-y-0.5 rounded-lg border border-edge bg-rail p-1.5 text-sm shadow-2xl"
       onContextMenu={(e) => e.preventDefault()}
     >
       {myScreen ? (
@@ -318,7 +318,7 @@ export function VoiceUserMenu({
             Cargos
           </Item>
           {rolesOpen && (
-            <div className="absolute top-0 left-full z-10 pl-1">
+            <div className="line-sub absolute top-0 left-full z-10 pl-1">
               <div className="max-h-72 w-60 space-y-0.5 overflow-y-auto rounded-lg border border-edge bg-rail p-1.5 shadow-2xl">
                 <RolesSubmenu serverId={serverId} userId={userId} />
               </div>
@@ -466,7 +466,7 @@ export function VoiceUserMenu({
             Mover para
           </Item>
           {moveOpen && (
-            <div className="absolute top-0 left-full z-10 pl-1">
+            <div className="line-sub absolute top-0 left-full z-10 pl-1">
             <div className="max-h-72 w-52 space-y-0.5 overflow-y-auto rounded-lg border border-edge bg-rail p-1.5 shadow-2xl">
               {otherVoice.map((c) => (
                 <Item key={c.id} onClick={moveTo(c.id)}>
@@ -569,7 +569,7 @@ export function CallViewMenu({ x, y, onClose }: { x: number; y: number; onClose:
     <div
       ref={ref}
       style={style}
-      className="fixed z-50 w-60 space-y-0.5 rounded-lg border border-edge bg-rail p-1.5 text-sm shadow-2xl"
+      className="line-sheet fixed z-50 w-60 space-y-0.5 rounded-lg border border-edge bg-rail p-1.5 text-sm shadow-2xl"
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();

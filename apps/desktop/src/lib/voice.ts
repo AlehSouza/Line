@@ -636,7 +636,7 @@ export function bindVoiceSocket(s: LineSocket, userId: string) {
   s.on('voice:move', ({ channelId }) => {
     // Um moderador me moveu: toca o som de "movido" em vez de sair e entrar.
     playSfx('userMoved');
-    void joinVoice(channelId, false);
+    void joinVoice(channelId, false, true);
   });
 
   s.on('voice:statuses', (channelStatus) => setV({ channelStatus }));
@@ -860,13 +860,30 @@ function resumeVoice(list: VoiceState[]) {
 
 // ---------- entrar / sair ----------
 
-/** `sound` = false quando quem chama já tocou outro som (ex.: movido por um moderador). */
-export async function joinVoice(channelId: string, sound = true) {
+/** Canal de voz cheio para mim? Quem tem "Mover membros" passa do limite. */
+function voiceFull(channelId: string): boolean {
+  const limit = useLine.getState().channels[channelId]?.userLimit ?? 0;
+  if (!limit || voiceCan(Perm.MoveMembers, channelId)) return false;
+  return othersIn(channelId) >= limit;
+}
+
+const FULL_MESSAGE = 'Este canal de voz está cheio.';
+
+/**
+ * `sound` = false quando quem chama já tocou outro som (ex.: movido por um moderador).
+ * `moved`: um moderador me moveu para lá, então entro mesmo com o canal cheio.
+ */
+export async function joinVoice(channelId: string, sound = true, moved = false) {
   if (!socket) return;
   // Canal +18 sem passar pelo aviso: a tela do canal mostra o aviso e entra no Prosseguir.
   if (needsNsfwGate(channelId)) return;
   const current = getV();
   if (current.channelId === channelId) return;
+  // Canal cheio: avisa e fico onde estou.
+  if (!moved && voiceFull(channelId)) {
+    toast(FULL_MESSAGE, 'error');
+    return;
+  }
   if (current.channelId) await leaveVoice(true, sound);
 
   if (typeof RTCPeerConnection === 'undefined') {
@@ -909,7 +926,7 @@ export async function joinVoice(channelId: string, sound = true) {
           ? 'Nenhum microfone encontrado.'
           : (err as Error).message;
     stopMic();
-    setV({ channelId: null, connecting: false, error: message });
+    setV({ channelId: null, connecting: false, error: name === 'VoiceFull' ? null : message });
   }
 }
 
@@ -917,7 +934,14 @@ async function rejoin(channelId: string) {
   if (!socket) return;
   const { muted, deafened } = getV();
   const res = await socket.emitWithAck('voice:join', { channelId, muted, deafened });
-  if (!res.ok) throw new Error(res.error);
+  if (!res.ok) {
+    // Lotou enquanto eu entrava: o aviso vai no topo, não na tela do canal.
+    if ((res as { full?: boolean }).full) {
+      toast(FULL_MESSAGE, 'error');
+      throw Object.assign(new Error(''), { name: 'VoiceFull' });
+    }
+    throw new Error(res.error);
+  }
   joinedSid = socket.id ?? null;
   setV({ connecting: false });
   // Reenvia câmera/tela se já estavam ligadas (reconexão).

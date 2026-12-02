@@ -66,6 +66,13 @@ pub fn router() -> Router<Arc<App>> {
         )
         .route("/admin/me", get(admin_me))
         .route("/admin/stats", get(stats))
+        .route("/admin/metrics/{metric}", get(metric))
+        .route("/admin/users/{id}/insights", get(user_insights))
+        .route("/admin/users/{id}/profile", patch(edit_profile))
+        .route("/admin/blocklist", get(blocklist).post(add_term))
+        .route("/admin/blocklist/matches", get(blocklist_matches))
+        .route("/admin/blocklist/{id}", delete(remove_term))
+        .route("/admin/servers/{id}/insights", get(server_insights))
         .route("/admin/users", get(users))
         .route("/admin/users/{id}", get(user).delete(delete_user))
         .route("/admin/users/{id}/ban", post(ban_user).delete(unban_user))
@@ -248,7 +255,10 @@ async fn remove_admin(State(app): S, Admin(me): Admin, Path(id): Path<String>) -
 }
 
 async fn stats(State(app): S, Admin(_): Admin) -> Res {
-    let online = lock(&app.store.presence).online_ids();
+    let (online, by_client) = {
+        let p = lock(&app.store.presence);
+        (p.online_ids(), p.client_counts())
+    };
     let voice = lock(&app.voice).all();
     let q = app.store.q();
     let mut stats = q.admin_stats();
@@ -280,6 +290,8 @@ async fn stats(State(app): S, Admin(_): Admin) -> Res {
     let playing = lock(&app.music).playing_count();
     if let Some(obj) = stats.as_object_mut() {
         obj.insert("online".into(), json!(online.len()));
+        obj.insert("onlineByClient".into(), json!(by_client));
+        obj.insert("clients".into(), q.client_summary(30));
         obj.insert("inCall".into(), json!(voice.len()));
         obj.insert("liveCalls".into(), json!(live));
         obj.insert("musicPlaying".into(), json!(playing));
@@ -330,6 +342,301 @@ async fn user(State(app): S, Admin(_): Admin, Path(id): Path<String>) -> Res {
     u["inCall"] = json!(in_call);
     u["admin"] = json!(app.is_admin(&id));
     ok(u)
+}
+
+/// Detalhe de um cartão da visão geral (?days=7..365).
+async fn metric(
+    State(app): S,
+    Admin(_): Admin,
+    Path(metric): Path<String>,
+    Query(qs): Query<HashMap<String, String>>,
+) -> Res {
+    let days = qs.get("days").and_then(|d| d.parse().ok()).unwrap_or(30);
+    let v = app
+        .store
+        .q()
+        .admin_metric(&metric, days)
+        .ok_or_else(|| not_found("Métrica"))?;
+    ok(v)
+}
+
+/// Ficha completa: atividade, sessões abertas agora, chamada atual e histórico de moderação.
+async fn user_insights(State(app): S, Admin(_): Admin, Path(id): Path<String>) -> Res {
+    let (connections, idle, now) = {
+        let p = lock(&app.store.presence);
+        let (c, i) = p.connections(&id);
+        (c, i, p.clients_of(&id))
+    };
+    let call = lock(&app.voice).get(&id).map(|v| {
+        (
+            v.state.channel_id.clone(),
+            v.state.muted,
+            v.state.deafened,
+            v.state.screen_stream_id.is_some(),
+            v.state.camera_stream_id.is_some(),
+            v.state.joined_at.clone(),
+        )
+    });
+    // Um `q` só: nada aqui dentro pode abrir o banco de novo.
+    let q = app.store.q();
+    let mut v = q.admin_user_insights(&id);
+    v["clients"] = json!(q.user_clients(&id));
+    let call = call.map(|(channel_id, mute, deaf, screen, camera, since)| {
+        let channel = q.channel(&channel_id);
+        let server = channel
+            .as_ref()
+            .and_then(|c| c.server_id.as_deref())
+            .and_then(|s| q.server(s));
+        json!({
+            "channelId": channel_id,
+            "channelName": channel.as_ref().map(|c| c.name.clone()),
+            "serverId": server.as_ref().map(|s| s.id.clone()),
+            "serverName": server.map(|s| s.name),
+            "muted": mute,
+            "deafened": deaf,
+            "screen": screen,
+            "camera": camera,
+            "since": since,
+        })
+    });
+    drop(q);
+    v["sessions"] = json!({
+        "connections": connections,
+        "idle": idle,
+        "now": now.into_iter().map(|(c, idle)| { let mut j = json!(c); j["idle"] = json!(idle); j }).collect::<Vec<_>>(),
+    });
+    v["call"] = json!(call);
+    ok(v)
+}
+
+async fn server_insights(State(app): S, Admin(_): Admin, Path(id): Path<String>) -> Res {
+    let voice: Vec<(String, String)> = lock(&app.voice)
+        .all()
+        .into_iter()
+        .map(|v| (v.state.channel_id.clone(), v.state.user_id.clone()))
+        .collect();
+    let q = app.store.q();
+    let mut v = q.admin_server_insights(&id);
+    // Quem está na voz deste servidor agora, por canal.
+    let mut live: HashMap<String, Vec<Value>> = HashMap::new();
+    for (channel_id, user_id) in voice {
+        let Some(channel) = q.channel(&channel_id) else { continue };
+        if channel.server_id.as_deref() != Some(id.as_str()) {
+            continue;
+        }
+        if let Some(u) = q.public_user(&user_id) {
+            live.entry(channel.name.clone()).or_default().push(json!(u));
+        }
+    }
+    drop(q);
+    v["liveVoice"] = json!(live
+        .into_iter()
+        .map(|(name, users)| json!({ "channelName": name, "users": users }))
+        .collect::<Vec<_>>());
+    ok(v)
+}
+
+// ---------- editar perfil e termos proibidos ----------
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileEdit {
+    display_name: Option<String>,
+    username: Option<String>,
+    bio: Option<String>,
+    pronouns: Option<String>,
+    /// "" tira o status.
+    custom_status: Option<String>,
+    #[serde(default)]
+    remove_avatar: bool,
+    #[serde(default)]
+    remove_banner: bool,
+    #[serde(default)]
+    clear_nicknames: bool,
+    #[serde(default)]
+    reason: String,
+}
+
+/// O admin corrige o perfil de quem quebrou as regras: nomes, bio, status, foto e capa, apelidos.
+async fn edit_profile(State(app): S, Admin(me): Admin, Path(id): Path<String>, b: Bytes) -> Res {
+    let input: ProfileEdit =
+        serde_json::from_slice(&b).map_err(|_| crate::errors::bad_request("Dados inválidos"))?;
+    target_user(&app, &me, &id)?;
+    let display_name = match input.display_name.as_deref().map(str::trim) {
+        Some("") => return Err(validation("O nome de exibição não pode ficar vazio")),
+        Some(n) => Some(clip(n, 32)),
+        None => None,
+    };
+    let username = input
+        .username
+        .as_deref()
+        .map(crate::validate::username)
+        .transpose()?;
+    let mut changed: Vec<&str> = vec![];
+    let q = app.store.q();
+    let before = q.public_user(&id).ok_or_else(|| not_found("Usuário"))?;
+    if let Some(name) = &username {
+        if q.user_by_username(name).is_some_and(|u| u.id != id) {
+            return Err(crate::errors::conflict("Esse nome de usuário já está em uso"));
+        }
+        if *name != before.username {
+            q.set_username(&id, name);
+            changed.push("@");
+        }
+    }
+    let patch = crate::store::ProfilePatch {
+        display_name: display_name.clone(),
+        bio: input.bio.as_deref().map(|t| clip(t, 190)),
+        pronouns: input.pronouns.as_deref().map(|t| clip(t, 40)),
+        custom_status: input
+            .custom_status
+            .as_deref()
+            .map(|t| Some(clip(t, 128)).filter(|t| !t.is_empty())),
+        avatar_id: input.remove_avatar.then_some(None),
+        banner_id: input.remove_banner.then_some(None),
+        ..Default::default()
+    };
+    if display_name.is_some() {
+        changed.push("nome");
+    }
+    if input.bio.is_some() {
+        changed.push("bio");
+    }
+    if input.pronouns.is_some() {
+        changed.push("pronomes");
+    }
+    if input.custom_status.is_some() {
+        changed.push("status");
+    }
+    if input.remove_avatar {
+        changed.push("foto");
+    }
+    if input.remove_banner {
+        changed.push("capa");
+    }
+    let user = q.update_user(&id, patch);
+    if input.clear_nicknames {
+        for server_id in q.nickname_servers(&id) {
+            q.set_nickname(&server_id, &id, None);
+            if let Some(member) = q.member(&server_id, &id) {
+                app.to_server(&server_id, "member:update", &member);
+            }
+        }
+        changed.push("apelidos");
+    }
+    app.to_user(&id, "self:update", &user);
+    if let Some(public) = q.public_user(&id) {
+        app.user_updated(&q, &public);
+    }
+    app.broadcast_presence(&q, &id);
+    let reason = clip(&input.reason, 300);
+    q.log_admin(
+        &me,
+        "edit_profile",
+        &id,
+        &format!(
+            "{}{}",
+            changed.join(", "),
+            if reason.is_empty() { String::new() } else { format!(" · {reason}") }
+        ),
+    );
+    drop(q);
+    sweep_after_edit(&app);
+    ok(json!({ "ok": true }))
+}
+
+/// Foto/capa tiradas viram arquivos sem dono: a limpeza normal apaga.
+fn sweep_after_edit(app: &App) {
+    app.sweep_uploads();
+}
+
+const SCOPES: [&str; 4] = ["names", "emails", "passwords", "all"];
+
+async fn blocklist(State(app): S, Admin(_): Admin) -> Res {
+    ok(app.store.q().blocked_terms())
+}
+
+#[derive(Deserialize)]
+struct TermInput {
+    term: String,
+    #[serde(default)]
+    scope: String,
+    #[serde(default)]
+    note: String,
+}
+
+async fn add_term(State(app): S, Admin(me): Admin, b: Bytes) -> Res {
+    let input: TermInput =
+        serde_json::from_slice(&b).map_err(|_| crate::errors::bad_request("Dados inválidos"))?;
+    let term = clip(&input.term, 80);
+    if crate::blocklist::normalize(&term).len() < 3 {
+        return Err(validation("O termo precisa ter pelo menos 3 letras"));
+    }
+    let scope = if SCOPES.contains(&input.scope.as_str()) { input.scope.as_str() } else { "names" };
+    let q = app.store.q();
+    let id = q.add_blocked_term(&term, scope, &clip(&input.note, 120), &me);
+    q.log_admin(&me, "block_term", &id, &format!("{term} ({scope})"));
+    let pairs = q.blocked_term_pairs();
+    drop(q);
+    app.blocklist.load(pairs);
+    ok(json!({ "id": id }))
+}
+
+async fn remove_term(State(app): S, Admin(me): Admin, Path(id): Path<String>) -> Res {
+    let q = app.store.q();
+    let term = q.delete_blocked_term(&id).ok_or_else(|| not_found("Termo"))?;
+    q.log_admin(&me, "unblock_term", &id, &term);
+    let pairs = q.blocked_term_pairs();
+    drop(q);
+    app.blocklist.load(pairs);
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// Contas e servidores que já batem com a lista (para revisar e corrigir).
+async fn blocklist_matches(State(app): S, Admin(_): Admin) -> Res {
+    use crate::blocklist::Field;
+    let (users, servers) = app.store.q().blocklist_candidates();
+    let bl = &app.blocklist;
+    let s = |v: &Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
+    let mut hit_users = vec![];
+    for mut u in users {
+        let mut fields: Vec<&str> = vec![];
+        if bl.hits(&s(&u, "displayName"), Field::Name) {
+            fields.push("nome");
+        }
+        if bl.hits(&s(&u, "username"), Field::Name) {
+            fields.push("@");
+        }
+        if bl.hits(&s(&u, "email"), Field::Email) {
+            fields.push("email");
+        }
+        for (k, label) in [("bio", "bio"), ("pronouns", "pronomes"), ("customStatus", "status")] {
+            if bl.hits(&s(&u, k), Field::Text) {
+                fields.push(label);
+            }
+        }
+        if u["nicknames"]
+            .as_array()
+            .is_some_and(|l| l.iter().any(|n| bl.hits(&s(n, "nickname"), Field::Name)))
+        {
+            fields.push("apelido");
+        }
+        if !fields.is_empty() {
+            u["fields"] = json!(fields);
+            if let Some(o) = u.as_object_mut() {
+                // O painel só precisa saber onde bateu: bio e status completos ficam na ficha.
+                o.remove("bio");
+                o.remove("customStatus");
+                o.remove("pronouns");
+            }
+            hit_users.push(u);
+        }
+    }
+    let hit_servers: Vec<Value> = servers
+        .into_iter()
+        .filter(|sv| bl.hits(&s(sv, "name"), Field::Name) || bl.hits(&s(sv, "description"), Field::Text))
+        .collect();
+    ok(json!({ "users": hit_users, "servers": hit_servers }))
 }
 
 /// Não deixa o admin suspender/apagar a si mesmo, outro admin ou um bot.

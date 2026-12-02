@@ -604,6 +604,89 @@ const MIGRATIONS: &[&str] = &[
   );
   CREATE INDEX IF NOT EXISTS email_verifications_user ON email_verifications(user_id, created_at);
 "#,
+    // Limite de pessoas no canal de voz (0 = sem limite).
+    r#"
+  ALTER TABLE channels ADD COLUMN user_limit INTEGER NOT NULL DEFAULT 0;
+"#,
+    // Termos proibidos (painel admin): nomes, @, apelidos, servidores, emails e senhas.
+    // scope: names | emails | passwords | all (all também vale para bio, status e pronomes).
+    r#"
+  CREATE TABLE IF NOT EXISTS blocked_terms (
+    id         TEXT PRIMARY KEY,
+    term       TEXT NOT NULL,
+    scope      TEXT NOT NULL DEFAULT 'names',
+    note       TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  );
+  INSERT OR IGNORE INTO blocked_terms (id, term, scope, note, created_at) VALUES
+    ('seed-0', 'hitler', 'all', 'nazismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-1', 'nazi', 'all', 'nazismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-2', 'sieg heil', 'all', 'nazismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-3', '1488', 'all', 'nazismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-4', 'white power', 'all', 'supremacismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-5', 'white pride', 'all', 'supremacismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-6', 'white supremacy', 'all', 'supremacismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-7', 'supremacia branca', 'all', 'supremacismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-8', 'poder branco', 'all', 'supremacismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-9', 'ku klux', 'all', 'supremacismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-10', 'aryan nation', 'all', 'supremacismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-11', 'raca pura', 'all', 'supremacismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-12', 'goebbels', 'names', 'nazismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-13', 'himmler', 'names', 'nazismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-14', 'mengele', 'names', 'nazismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-15', 'auschwitz', 'names', 'nazismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-16', 'gas the jews', 'all', 'antissemitismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-17', 'kill all jews', 'all', 'antissemitismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-18', 'morte aos judeus', 'all', 'antissemitismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-19', 'holocaust hoax', 'all', 'negação do Holocausto', '2026-12-02T00:00:00.000Z'),
+    ('seed-20', 'nigger', 'all', 'racismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-21', 'nigga', 'all', 'racismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-22', 'negro sujo', 'all', 'racismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-23', 'preto sujo', 'all', 'racismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-24', 'macaco preto', 'all', 'racismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-25', 'preto macaco', 'all', 'racismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-26', 'negro macaco', 'all', 'racismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-27', 'crioulo', 'names', 'racismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-28', 'chink', 'all', 'racismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-30', 'wetback', 'all', 'racismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-31', 'beaner', 'all', 'racismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-32', 'gook', 'all', 'racismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-33', 'sand nigger', 'all', 'racismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-34', 'judeu sujo', 'all', 'racismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-35', 'morte aos negros', 'all', 'racismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-36', 'kill all blacks', 'all', 'racismo', '2026-12-02T00:00:00.000Z'),
+    ('seed-37', 'genocide now', 'all', 'apologia a genocídio', '2026-12-02T00:00:00.000Z'),
+    ('seed-38', 'limpeza etnica', 'all', 'apologia a genocídio', '2026-12-02T00:00:00.000Z'),
+    ('seed-39', 'ethnic cleansing', 'all', 'apologia a genocídio', '2026-12-02T00:00:00.000Z'),
+    ('seed-40', 'viva o genocidio', 'all', 'apologia a genocídio', '2026-12-02T00:00:00.000Z'),
+    ('seed-41', 'estupr', 'names', 'estupro', '2026-12-02T00:00:00.000Z'),
+    ('seed-42', 'rapist', 'names', 'estupro', '2026-12-02T00:00:00.000Z'),
+    ('seed-43', 'pedofil', 'all', 'pedofilia', '2026-12-02T00:00:00.000Z'),
+    ('seed-44', 'pedophil', 'all', 'pedofilia', '2026-12-02T00:00:00.000Z'),
+    ('seed-45', 'pedobear', 'all', 'pedofilia', '2026-12-02T00:00:00.000Z'),
+    ('seed-46', 'childporn', 'all', 'pedofilia', '2026-12-02T00:00:00.000Z'),
+    ('seed-47', 'child porn', 'all', 'pedofilia', '2026-12-02T00:00:00.000Z'),
+    ('seed-48', 'porno infantil', 'all', 'pedofilia', '2026-12-02T00:00:00.000Z'),
+    ('seed-49', 'pornografia infantil', 'all', 'pedofilia', '2026-12-02T00:00:00.000Z'),
+    ('seed-50', 'molestador', 'names', 'pedofilia', '2026-12-02T00:00:00.000Z');
+  -- Por onde cada pessoa entra (app, navegador, celular), para o painel admin.
+  -- Uma linha por pessoa + cliente + sistema + navegador. IP só mascarado (ex.: 187.53.110.x).
+  CREATE TABLE IF NOT EXISTS user_clients (
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    client     TEXT NOT NULL,
+    os         TEXT NOT NULL,
+    browser    TEXT NOT NULL DEFAULT '',
+    version    TEXT NOT NULL DEFAULT '',
+    ip_masked  TEXT NOT NULL DEFAULT '',
+    country    TEXT NOT NULL DEFAULT '',
+    connects   INTEGER NOT NULL DEFAULT 0,
+    first_seen TEXT NOT NULL,
+    last_seen  TEXT NOT NULL,
+    PRIMARY KEY (user_id, client, os, browser)
+  );
+  CREATE INDEX IF NOT EXISTS user_clients_seen ON user_clients(last_seen);
+"#,
 ];
 
 pub fn open_database(file: &str) -> rusqlite::Result<Connection> {

@@ -136,6 +136,8 @@ export const updateChannelSchema = z.object({
     })
     .nullable()
     .optional(),
+  /** Só canal de voz: máximo de pessoas conectadas (0 = sem limite). */
+  userLimit: z.number().int().min(0).max(99).optional(),
 });
 
 export const createCategorySchema = z.object({

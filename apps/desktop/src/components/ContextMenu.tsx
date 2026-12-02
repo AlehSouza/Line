@@ -7,7 +7,7 @@ import { actions, displayNameIn, permsOf, topPosition, useLine } from '@/lib/sto
 import { hasPerm, Perm } from '@line/shared';
 import { joinVoice } from '@/lib/voice';
 import { cx, Icons } from './ui';
-import { useHoverSubmenu } from '@/lib/hoverMenu';
+import { fromTouch, useHoverSubmenu } from '@/lib/hoverMenu';
 import { showError, toast } from './Dialogs';
 
 /**
@@ -196,11 +196,54 @@ export function ContextMenuHost() {
   const menu = useMenu((s) => s.menu);
 
   useEffect(() => {
+    // Toque longo no celular abre o mesmo menu do clique direito. O iPhone não avisa o toque
+    // longo como clique direito, então o Line dispara ele sozinho; o Android avisa (e aí o
+    // Line só não repete). Mexer o dedo (rolar a tela) cancela.
+    let timer = 0;
+    let touch: { x: number; y: number; target: Element } | null = null;
+    let native = false;
+    let fired = false;
+    const fieldOf = (el: Element | null) => el?.closest?.('input, textarea, [contenteditable="true"]') as HTMLElement | null;
+    const cancel = () => {
+      window.clearTimeout(timer);
+      touch = null;
+    };
+    const onTouchStart = (e: TouchEvent) => {
+      cancel();
+      native = fired = false;
+      if (e.touches.length !== 1) return;
+      const t = e.touches[0];
+      const target = e.target as Element;
+      // Campo de texto segura o toque longo nativo (selecionar, colar).
+      if (isEditable(fieldOf(target))) return;
+      touch = { x: t.clientX, y: t.clientY, target };
+      timer = window.setTimeout(() => {
+        if (!touch || native) return;
+        fired = true;
+        const { x, y, target: el } = touch;
+        el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 2 }));
+        navigator.vibrate?.(8);
+      }, 520);
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      const t = e.touches[0];
+      if (touch && t && Math.hypot(t.clientX - touch.x, t.clientY - touch.y) > 10) cancel();
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      const opened = fired || native;
+      cancel();
+      // O dedo saindo depois do toque longo não pode virar um toque no item de baixo
+      // (nem fechar o menu que acabou de abrir).
+      if (opened && e.cancelable) e.preventDefault();
+    };
     const onContext = (e: MouseEvent) => {
+      if (touch && e.isTrusted) native = true;
       if (e.defaultPrevented || (DEV && e.shiftKey)) return;
-      e.preventDefault();
       const target = e.target as HTMLElement;
-      const field = target.closest?.('input, textarea, [contenteditable="true"]') as HTMLElement | null;
+      const field = fieldOf(target);
+      // No celular, campo de texto fica com o menu do próprio sistema.
+      if (isEditable(field) && window.matchMedia('(pointer: coarse)').matches) return;
+      e.preventDefault();
       if (isEditable(field)) {
         useMenu.setState({ menu: { x: e.clientX, y: e.clientY, items: textFieldItems(field!) } });
         return;
@@ -209,11 +252,28 @@ export function ContextMenuHost() {
       useMenu.setState({ menu: items.length ? { x: e.clientX, y: e.clientY, items } : null });
     };
     document.addEventListener('contextmenu', onContext);
-    return () => document.removeEventListener('contextmenu', onContext);
+    document.addEventListener('touchstart', onTouchStart, { passive: true, capture: true });
+    document.addEventListener('touchmove', onTouchMove, { passive: true, capture: true });
+    document.addEventListener('touchend', onTouchEnd, { passive: false, capture: true });
+    document.addEventListener('touchcancel', cancel, { capture: true });
+    return () => {
+      cancel();
+      document.removeEventListener('contextmenu', onContext);
+      document.removeEventListener('touchstart', onTouchStart, { capture: true });
+      document.removeEventListener('touchmove', onTouchMove, { capture: true });
+      document.removeEventListener('touchend', onTouchEnd, { capture: true });
+      document.removeEventListener('touchcancel', cancel, { capture: true });
+    };
   }, []);
 
   if (!menu) return null;
-  return <MenuBox key={`${menu.x}:${menu.y}`} {...menu} />;
+  return (
+    <>
+      {/* No celular o menu sobe de baixo da tela; o fundo escurecido fecha ao tocar. */}
+      <div className="fixed inset-0 z-[59] bg-black/50 md:hidden" />
+      <MenuBox key={`${menu.x}:${menu.y}`} {...menu} />
+    </>
+  );
 }
 
 function MenuBox({ x, y, items }: { x: number; y: number; items: MenuEntry[] }) {
@@ -235,17 +295,19 @@ function MenuBox({ x, y, items }: { x: number; y: number; items: MenuEntry[] }) 
     const onDown = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && closeContextMenu();
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && closeContextMenu();
     const onBlur = () => closeContextMenu();
+    // Rolar a lista do próprio menu (ou de um submenu) não fecha ele.
+    const onScroll = (e: Event) => !ref.current?.contains(e.target as Node) && closeContextMenu();
     document.addEventListener('mousedown', onDown);
     window.addEventListener('keydown', onKey);
     window.addEventListener('blur', onBlur);
     window.addEventListener('resize', onBlur);
-    document.addEventListener('scroll', onBlur, true);
+    document.addEventListener('scroll', onScroll, true);
     return () => {
       document.removeEventListener('mousedown', onDown);
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('blur', onBlur);
       window.removeEventListener('resize', onBlur);
-      document.removeEventListener('scroll', onBlur, true);
+      document.removeEventListener('scroll', onScroll, true);
     };
   }, []);
 
@@ -254,7 +316,7 @@ function MenuBox({ x, y, items }: { x: number; y: number; items: MenuEntry[] }) 
       ref={ref}
       style={pos}
       role="menu"
-      className="fixed z-[60] min-w-52 max-w-72 space-y-0.5 rounded-lg border border-edge bg-rail p-1.5 text-sm shadow-2xl"
+      className="line-sheet fixed z-[60] min-w-52 max-w-72 space-y-0.5 rounded-lg border border-edge bg-rail p-1.5 text-sm shadow-2xl"
       onContextMenu={(e) => e.preventDefault()}
       // Não tira o foco do campo de texto (senão recortar/copiar perdem a seleção).
       onMouseDown={(e) => e.preventDefault()}
@@ -311,7 +373,7 @@ function SubmenuItem({ label, render }: { label: string; render: () => ReactNode
     setTop(overflow > 0 ? -Math.min(overflow, item.top - 8) : 0);
   }, [open]);
   return (
-    <div ref={ref} className="relative" onMouseEnter={show} onMouseLeave={onMouseLeave}>
+    <div ref={ref} className="relative" onMouseEnter={() => !fromTouch() && show()} onMouseLeave={onMouseLeave}>
       <button
         role="menuitem"
         onClick={() => (open ? setOpen(false) : show())}
@@ -325,7 +387,7 @@ function SubmenuItem({ label, render }: { label: string; render: () => ReactNode
       </button>
       {open && (
         // O padding faz a ponte entre o item e o submenu: o mouse passa sem fechar.
-        <div ref={panel} className={cx('absolute z-[61] w-60', left ? 'right-full pr-2' : 'left-full pl-2')} style={{ top: top - 6 }}>
+        <div ref={panel} className={cx('line-sub absolute z-[61] w-60', left ? 'right-full pr-2' : 'left-full pl-2')} style={{ top: top - 6 }}>
           <div className="max-h-80 overflow-y-auto rounded-lg border border-edge bg-rail p-1.5 shadow-2xl">{render()}</div>
         </div>
       )}

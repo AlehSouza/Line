@@ -226,6 +226,7 @@ struct ChannelRow {
     nsfw: bool,
     rating: Option<String>,
     look: Option<serde_json::Value>,
+    user_limit: u32,
 }
 
 fn channel_row(r: &Row) -> rusqlite::Result<ChannelRow> {
@@ -254,6 +255,7 @@ fn channel_row(r: &Row) -> rusqlite::Result<ChannelRow> {
             .unwrap_or(None)
             .and_then(|s| serde_json::from_str(&s).ok())
             .filter(|v: &serde_json::Value| v.is_object()),
+        user_limit: r.get::<_, i64>("user_limit").unwrap_or(0).clamp(0, 99) as u32,
     })
 }
 
@@ -1486,6 +1488,14 @@ impl Q<'_> {
         ));
     }
 
+    /// Limite de pessoas do canal de voz (0 = sem limite).
+    pub fn set_channel_user_limit(&self, channel_id: &str, limit: u32) {
+        ok(self.c.execute(
+            "UPDATE channels SET user_limit = ? WHERE id = ?",
+            params![limit.min(99) as i64, channel_id],
+        ));
+    }
+
     pub fn set_channel_nsfw(&self, channel_id: &str, on: bool) {
         ok(self.c.execute(
             "UPDATE channels SET nsfw = ? WHERE id = ?",
@@ -1539,6 +1549,7 @@ impl Q<'_> {
             nsfw: row.nsfw,
             rating: row.rating,
             look: row.look,
+            user_limit: row.user_limit,
             base: row.base,
             interact_member_ids,
             interact_role_ids,

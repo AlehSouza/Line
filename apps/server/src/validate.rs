@@ -690,6 +690,8 @@ pub struct UpdateChannel {
     /// Fundo da chamada (só canal de voz): { image, color, opacity }; null volta ao padrão.
     #[serde(default, deserialize_with = "nullable")]
     pub look: Option<Option<serde_json::Value>>,
+    /// Só canal de voz: máximo de pessoas conectadas (0 = sem limite, até 99).
+    pub user_limit: Option<u32>,
 }
 
 #[derive(Deserialize)]

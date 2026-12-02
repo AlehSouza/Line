@@ -26,7 +26,7 @@ import { actions, channelPermsOf, mentionsToText, withoutCardCodes, permsOf, use
 import { Composer, ThreadChip, threadsOf, ViewerReactButton, ViewerReactions } from './ChatView';
 import { ServerImages, type ServerImage } from './ServerImages';
 import { SettingsModal } from './Settings';
-import { Avatar, Button, Checkbox, cx, ErrorText, Field, Icons, Input, Modal, presenceLabel, Select } from './ui';
+import { Avatar, Button, Checkbox, cx, ErrorText, Field, Icons, Input, Modal, presenceLabel, Select, Slider } from './ui';
 import { EmojiButton, EmojiInput, EmojiTextarea } from './EmojiField';
 import { confirmDialog } from './Dialogs';
 import { channelRating, RatingPicker } from './Rating';
@@ -430,7 +430,8 @@ function EditChannelModal({ channelId, onClose }: { channelId: string; onClose: 
   const [interactMemberIds, setInteractMemberIds] = useState<string[]>(channel?.interactMemberIds ?? []);
   const [rating, setRating] = useState<Rating | null>(channel ? channelRating(channel) : null);
   const [look, setLook] = useState<ChannelLook | null>(channel?.look ?? null);
-  const [tab, setTab] = useState<'general' | 'look'>('general');
+  const [tab, setTab] = useState<'general' | 'permissions' | 'look'>('general');
+  const [userLimit, setUserLimit] = useState(channel?.userLimit ?? 0);
   const { busy, error, run } = useAction();
   if (!channel) return null;
   const isText = channel.type !== 'voice';
@@ -442,8 +443,12 @@ function EditChannelModal({ channelId, onClose }: { channelId: string; onClose: 
     (isPrivate && (!sameSet(roleIds, channel.roleIds) || !sameSet(memberIds, channel.memberIds))) ||
     (restricted && (!sameSet(interactRoleIds, channel.interactRoleIds) || !sameSet(interactMemberIds, channel.interactMemberIds)));
   const ratingChanged = rating !== channelRating(channel);
-  const changed = name.trim() !== channel.name || topic.trim() !== (channel.topic ?? '') || accessChanged || ratingChanged || lookChanged;
+  const limitChanged = channel.type === 'voice' && userLimit !== (channel.userLimit ?? 0);
+  const changed = name.trim() !== channel.name || topic.trim() !== (channel.topic ?? '') || accessChanged || ratingChanged || lookChanged || limitChanged;
   const emptyPrivate = isPrivate && !roleIds.length && !memberIds.length;
+  // Canal de voz: classificação no topo do Geral e "Quem pode ver/falar" na aba Permissões.
+  const voiceTabs = !isText && hasAccess && !!channel.serverId;
+  const ratingPicker = <RatingPicker value={rating} onChange={setRating} none="Igual ao servidor" noneHint="O canal segue a classificação do servidor." />;
   return (
     <Modal title="Editar canal" subtitle={isText ? `#${channel.name}` : channel.name} onClose={onClose} width={520} tall>
       <form
@@ -456,6 +461,7 @@ function EditChannelModal({ channelId, onClose }: { channelId: string; onClose: 
                 topic: topic.trim(),
                 ...(hasAccess && ratingChanged ? { rating: rating ?? '', nsfw: rating === '18' } : {}),
                 ...(lookChanged ? { look } : {}),
+                ...(limitChanged ? { userLimit } : {}),
                 ...(hasAccess && accessChanged
                   ? {
                       access: {
@@ -481,6 +487,7 @@ function EditChannelModal({ channelId, onClose }: { channelId: string; onClose: 
               [
                 ['general', 'Geral'],
                 ['look', 'Personalização'],
+                ...(voiceTabs ? ([['permissions', 'Permissões']] as const) : []),
               ] as const
             ).map(([id, label]) => (
               <button
@@ -494,8 +501,16 @@ function EditChannelModal({ channelId, onClose }: { channelId: string; onClose: 
             ))}
           </div>
         )}
-        {tab === 'look' && !isText && <ChannelLookEditor look={look} onChange={setLook} title={name.trim() || channel.name} />}
-        <div className={cx('space-y-5', tab !== 'general' && 'hidden')}>
+        {/* Canal de voz: a aba Personalização dá o tamanho do modal (fica sempre montada, invisível nas outras abas);
+            Geral e Permissões ocupam o mesmo espaço por cima e rolam dentro, então o modal não muda ao trocar de aba. */}
+        <div className={cx(!isText && 'relative')}>
+        {!isText && (
+          <div className={cx(tab !== 'look' && 'invisible')} aria-hidden={tab !== 'look'}>
+            <ChannelLookEditor look={look} onChange={setLook} title={name.trim() || channel.name} />
+          </div>
+        )}
+        <div className={cx('space-y-5', tab !== 'general' && 'hidden', !isText && 'absolute inset-0 -mr-2 overflow-y-auto pr-2')}>
+        {voiceTabs && ratingPicker}
         <div>
           <p className="mb-2 text-sm font-semibold text-soft">Nome do canal</p>
           <div className="flex items-center gap-2 rounded-lg border border-edge bg-rail px-3 focus-within:border-accent">
@@ -515,9 +530,29 @@ function EditChannelModal({ channelId, onClose }: { channelId: string; onClose: 
         <Field label="Descrição do canal" hint="Aparece ao lado do nome, no topo do canal.">
           <EmojiInput value={topic} maxLength={1024} placeholder="Diga a todos como usar este canal" onChange={(e) => setTopic(e.target.value)} />
         </Field>
+        {channel.type === 'voice' && channel.serverId && (
+          <div>
+            <div className="mb-2 flex items-baseline justify-between gap-3">
+              <p className="text-sm font-semibold text-soft">Limite de usuários</p>
+              <span className="text-sm text-muted tabular-nums">
+                {userLimit ? `${userLimit} ${userLimit === 1 ? 'pessoa' : 'pessoas'}` : 'Sem limite'}
+              </span>
+            </div>
+            <div className="mb-1 flex justify-between text-xs text-muted tabular-nums">
+              <span>∞</span>
+              <span>99</span>
+            </div>
+            <Slider value={userLimit} min={0} max={99} onChange={setUserLimit} label="Limite de usuários" className="w-full" />
+            <p className="mt-2 text-sm text-muted">
+              Limita o número de usuários que podem se conectar a este canal de voz. Os usuários com a permissão{' '}
+              <span className="font-semibold text-soft">Mover membros</span> podem ignorar este limite e mover outros usuários ao canal.
+            </p>
+          </div>
+        )}
+        {!voiceTabs && hasAccess && channel.serverId && ratingPicker}
+        </div>
         {hasAccess && channel.serverId && (
-          <>
-            <RatingPicker value={rating} onChange={setRating} none="Igual ao servidor" noneHint="O canal segue a classificação do servidor." />
+          <div className={cx('space-y-5', tab !== (voiceTabs ? 'permissions' : 'general') && 'hidden', voiceTabs && 'absolute inset-0 -mr-2 overflow-y-auto pr-2')}>
             <div>
               <PrivateSwitch on={isPrivate} onToggle={() => setIsPrivate((v) => !v)} label="Quem pode ver" />
               <p className="mt-1 text-sm text-muted">
@@ -549,7 +584,7 @@ function EditChannelModal({ channelId, onClose }: { channelId: string; onClose: 
                 />
               )}
             </div>
-          </>
+          </div>
         )}
         </div>
         <ErrorText>{error}</ErrorText>

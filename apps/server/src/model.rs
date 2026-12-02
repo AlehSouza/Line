@@ -144,6 +144,9 @@ pub struct Channel {
     /// Fundo da chamada (canal de voz): { image, color, opacity }; ausente = padrão.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub look: Option<serde_json::Value>,
+    /// Canal de voz: máximo de pessoas conectadas (0 = sem limite).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub user_limit: u32,
     /// Canal base: 'rules' | 'announcements' | 'events' | 'activity'; vazio = canal comum.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub base: String,
@@ -167,6 +170,10 @@ pub struct Channel {
     pub message_count: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recipients: Option<Vec<PublicUser>>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl Channel {

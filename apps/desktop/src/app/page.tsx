@@ -13,6 +13,7 @@ import { useLine } from '@/lib/store';
 
 export default function Home() {
   const [booting, setBooting] = useState(true);
+  const [offline, setOffline] = useState(false);
   const token = useLine((s) => s.token);
 
   useEffect(() => {
@@ -20,7 +21,7 @@ export default function Home() {
     if (new URLSearchParams(window.location.search).has('reset')) logout();
     // Link de confirmar email: confirma e limpa a URL (logado ou não).
     void handleVerifyLink();
-    restoreSession().finally(() => setBooting(false));
+    restoreSession(setOffline).finally(() => setBooting(false));
   }, []);
 
   return (
@@ -28,13 +29,13 @@ export default function Home() {
       <TitleBar />
       <UpdateBanner />
       {token && !booting && <EmailVerifyBanner />}
-      <div className="min-h-0 flex-1">{booting ? <Booting /> : token ? <AppShell /> : <AuthScreen />}</div>
+      <div className="min-h-0 flex-1">{booting ? <Booting offline={offline} /> : token ? <AppShell /> : <AuthScreen />}</div>
       <ContextMenuHost />
     </div>
   );
 }
 
-function Booting() {
+function Booting({ offline }: { offline: boolean }) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-4 bg-rail">
       <div className="animate-pulse">
@@ -49,7 +50,7 @@ function Booting() {
           }}
         />
       </div>
-      <p className="text-sm text-muted">Conectando…</p>
+      <p className="text-sm text-muted">{offline ? 'Sem conexão. Tentando reconectar…' : 'Conectando…'}</p>
     </div>
   );
 }

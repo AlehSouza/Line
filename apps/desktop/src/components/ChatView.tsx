@@ -26,7 +26,7 @@ import { actions, dmTitle, mentionsToText, withoutCardCodes, channelPermsOf, tex
 import { joinVoice, useVoice } from '@/lib/voice';
 import { Avatar, channelIcon, cx, Icons, MessageSkeletons, Modal } from './ui';
 import { RATING_DETAILS, RatingBadge, SENSITIVE_DETAILS } from './Rating';
-import { EmojiButton } from './EmojiField';
+import { EmojiButton, EmojiSuggest } from './EmojiField';
 import { VoiceStage } from './Voice';
 import { UserTagBadge } from './ServerTag';
 import { confirmDialog, showError, toast } from './Dialogs';
@@ -1363,7 +1363,7 @@ function ThreadStarter({ message, only, myUsername, mentionCtx }: { message: Mes
         />
         {!only && !!message.reactions?.length && <Reactions message={message} onAdd={setAnchor} adding={!!anchor} />}
       </div>
-      <div className={cx('absolute -top-3 right-4 rounded-lg border border-edge bg-side shadow', anchor ? 'flex' : 'hidden group-hover:flex')}>
+      <div className={cx('absolute -top-3 right-4 rounded-lg border border-edge bg-side shadow', anchor ? 'flex' : 'hidden group-hover:flex max-md:flex')}>
         <button
           title="Adicionar reação"
           onClick={(e) => {
@@ -1637,7 +1637,7 @@ function Reactions({ message, onAdd, adding, attachmentId, galleryIds }: { messa
           onClick={(e) => onAdd(e.currentTarget)}
           className={cx(
             'flex h-7 items-center rounded-lg bg-raise px-2 text-muted transition-opacity hover:text-fg',
-            adding ? 'opacity-100' : 'opacity-0 group-hover:opacity-100',
+            adding ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 max-md:opacity-100',
           )}
         >
           <Icons.SmilePlus size={16} />
@@ -1934,6 +1934,7 @@ export function Composer({ channel, placeholder, ref: handle, onSent }: { channe
   const gifAnchor = useRef<HTMLSpanElement>(null);
   const [emojiAnchor, setEmojiAnchor] = useState<HTMLElement | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
+  const composerBox = useRef<HTMLDivElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const mentions = useRef<MentionPickerHandle>(null);
   const slash = useRef<SlashPickerHandle>(null);
@@ -2219,7 +2220,8 @@ export function Composer({ channel, placeholder, ref: handle, onSent }: { channe
     <div className="shrink-0 px-4 pb-2">
       {notice && <p className="mb-1.5 px-1 text-xs font-semibold text-sun">{notice}</p>}
       {searching > 0 && <MusicSearching serverId={channel.serverId} />}
-      <div className="relative rounded-xl bg-raise">
+      <div ref={composerBox} className="relative rounded-xl bg-raise">
+        {canSend && <EmojiSuggest target={ref} anchor={composerBox} />}
         {canSend && (
           <SlashPicker
             ref={slash}

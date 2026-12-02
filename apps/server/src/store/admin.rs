@@ -541,7 +541,9 @@ impl Q<'_> {
                     (u.google_id IS NOT NULL) AS google,
                     (SELECT COUNT(*) FROM members m WHERE m.user_id = u.id) AS server_count,
                     (SELECT COUNT(*) FROM messages m WHERE m.author_id = u.id) AS message_count,
-                    (SELECT COUNT(*) FROM reports r WHERE r.target_user_id = u.id) AS report_count
+                    (SELECT COUNT(*) FROM reports r WHERE r.target_user_id = u.id) AS report_count,
+                    (SELECT c.client || ' · ' || c.os FROM user_clients c WHERE c.user_id = u.id ORDER BY c.last_seen DESC LIMIT 1) AS last_client,
+                    (SELECT MAX(c.last_seen) FROM user_clients c WHERE c.user_id = u.id) AS last_seen
              FROM users u WHERE 1 = 1",
         );
         let mut p: Vec<Sql> = vec![];
@@ -582,7 +584,7 @@ impl Q<'_> {
     pub fn admin_user(&self, id: &str) -> Option<Value> {
         let mut user = self
             .rows(
-                "SELECT u.id, u.username, u.display_name, u.email, u.email_verified, u.avatar_color, u.avatar_id, u.bio,
+                "SELECT u.id, u.username, u.display_name, u.email, u.email_verified, u.avatar_color, u.avatar_id, u.banner_id, u.bio,
                         u.pronouns, u.custom_status, u.status, u.created_at, u.banned_until, u.ban_reason, u.bot_server_id,
                         (u.google_id IS NOT NULL) AS google, (u.password_hash NOT IN ('google', 'deleted')) AS has_password,
                         (SELECT COUNT(*) FROM messages m WHERE m.author_id = u.id) AS message_count,
@@ -612,7 +614,15 @@ impl Q<'_> {
              FROM reports r LEFT JOIN users ru ON ru.id = r.reporter_id WHERE r.target_user_id = ? ORDER BY r.created_at DESC LIMIT 500",
             vec![Sql::Text(id.into())],
         );
+        let nicknames = self.rows(
+            "SELECT s.id AS server_id, s.name AS server_name, m.nickname FROM members m JOIN servers s ON s.id = m.server_id
+             WHERE m.user_id = ? AND m.nickname IS NOT NULL AND m.nickname <> ''",
+            vec![Sql::Text(id.into())],
+        );
+        let banner = user["bannerId"].as_str().map(|b| self.profile_image_url(b)).filter(|u| !u.is_empty());
         let obj = user.as_object_mut()?;
+        obj.insert("bannerUrl".into(), json!(banner));
+        obj.insert("nicknames".into(), json!(nicknames));
         obj.insert("servers".into(), json!(servers));
         obj.insert("recentMessages".into(), json!(messages));
         obj.insert("reports".into(), json!(reports));
@@ -706,5 +716,486 @@ impl Q<'_> {
         obj.insert("members".into(), json!(members));
         obj.insert("channels".into(), json!(channels));
         Some(server)
+    }
+}
+
+// ---------- detalhes dos cartões e fichas (painel mais completo) ----------
+// Só números e nomes: nada de conteúdo de conversas privadas.
+
+/// Início de uma janela de `days` dias atrás (ISO, igual às colunas created_at).
+fn days_ago(days: i64) -> String {
+    (chrono::Utc::now() - chrono::Duration::days(days))
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
+}
+
+/// Mensagens de pessoas (sem bots), com a data em `created_at`.
+const HUMAN_MSGS: &str = "SELECT m.created_at, m.author_id, m.channel_id FROM messages m JOIN users u ON u.id = m.author_id WHERE u.bot_server_id IS NULL";
+
+impl Q<'_> {
+    /// Série por dia (horário de Brasília) dos últimos `days` dias a partir de um SELECT que devolve
+    /// (dia, quantidade). Dias sem nada entram com 0.
+    fn day_series(&self, sql: &str, p: Vec<Sql>, days: i64) -> Vec<Value> {
+        let mut st = ok(self.c.prepare(sql));
+        let got: std::collections::HashMap<String, i64> =
+            ok(ok(st.query_map(params_from_iter(p), |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            }))
+            .collect());
+        let today = (chrono::Utc::now() - chrono::Duration::hours(3)).date_naive();
+        (0..days)
+            .rev()
+            .map(|i| {
+                let d = (today - chrono::Duration::days(i)).format("%Y-%m-%d").to_string();
+                json!({ "date": d, "count": got.get(&d).copied().unwrap_or(0) })
+            })
+            .collect()
+    }
+
+    /// Contagem por dia de um SELECT com `created_at`, a partir de `since`.
+    fn count_series(&self, inner: &str, since: &str, days: i64, extra: Vec<Sql>) -> Vec<Value> {
+        let sql = format!(
+            "SELECT {DAY_BR} AS d, COUNT(*) FROM ({inner}) WHERE created_at >= ? GROUP BY d"
+        );
+        let mut p = extra;
+        p.push(Sql::Text(since.into()));
+        self.day_series(&sql, p, days)
+    }
+
+    /// Mapa de calor 7 x 24 (domingo = 0, hora de Brasília) de um SELECT com `created_at`.
+    fn heatmap(&self, inner: &str, since: &str, extra: Vec<Sql>) -> Vec<Vec<i64>> {
+        let sql = format!(
+            "SELECT CAST(strftime('%w', datetime(created_at, '-3 hours')) AS INTEGER) AS wd,
+                    CAST(strftime('%H', datetime(created_at, '-3 hours')) AS INTEGER) AS hr, COUNT(*)
+             FROM ({inner}) WHERE created_at >= ? GROUP BY wd, hr"
+        );
+        let mut p = extra;
+        p.push(Sql::Text(since.into()));
+        let mut grid = vec![vec![0i64; 24]; 7];
+        let mut st = ok(self.c.prepare(&sql));
+        let rows: Vec<(i64, i64, i64)> = ok(ok(st.query_map(params_from_iter(p), |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        }))
+        .collect());
+        for (wd, hr, n) in rows {
+            if (0..7).contains(&wd) && (0..24).contains(&hr) {
+                grid[wd as usize][hr as usize] = n;
+            }
+        }
+        grid
+    }
+
+    fn window_count(&self, inner: &str, from: &str, to: &str, extra: Vec<Sql>) -> i64 {
+        let mut p = extra;
+        p.push(Sql::Text(from.into()));
+        p.push(Sql::Text(to.into()));
+        self.count(
+            &format!("SELECT COUNT(*) FROM ({inner}) WHERE created_at >= ? AND created_at < ?"),
+            p,
+        )
+    }
+
+    fn item(label: &str, value: i64) -> Value {
+        json!({ "label": label, "value": value })
+    }
+
+    /// Detalhe de um cartão da visão geral: série do período, total, período anterior, divisões e listas.
+    pub fn admin_metric(&self, metric: &str, days: i64) -> Option<Value> {
+        let days = days.clamp(7, 365);
+        let since = days_ago(days + 1);
+        let start = days_ago(days);
+        let prev_start = days_ago(days * 2);
+        let now = now_iso();
+        let t = |s: &str| Sql::Text(s.into());
+        let user_cols = "u.id, u.username, u.display_name, u.avatar_color, u.avatar_id";
+        let (inner, extra): (String, Vec<Sql>) = match metric {
+            "signups" => ("SELECT created_at FROM users WHERE bot_server_id IS NULL".into(), vec![]),
+            "messages" | "active" => (HUMAN_MSGS.into(), vec![]),
+            "calls" => ("SELECT created_at, user_id, server_id FROM activity WHERE kind = 'voice_join'".into(), vec![]),
+            "music" => ("SELECT created_at, user_id, server_id FROM activity WHERE kind = 'music_play'".into(), vec![]),
+            "servers" => ("SELECT created_at FROM servers".into(), vec![]),
+            "attachments" => ("SELECT created_at, size, content_type, uploader_id FROM attachments".into(), vec![]),
+            "reports" => ("SELECT created_at, kind, status, target_user_id FROM reports".into(), vec![]),
+            _ => return None,
+        };
+        let mut series = self.count_series(&inner, &since, days, extra.clone());
+        let mut total = self.window_count(&inner, &start, &now, extra.clone());
+        let mut previous = self.window_count(&inner, &prev_start, &start, extra.clone());
+        let mut breakdown: Vec<Value> = vec![];
+        let mut lists: Vec<Value> = vec![];
+        let mut heatmap: Option<Vec<Vec<i64>>> = None;
+        let w = || vec![t(&start)];
+        match metric {
+            "signups" => {
+                breakdown = vec![
+                    Self::item("Com Google", self.count("SELECT COUNT(*) FROM users WHERE bot_server_id IS NULL AND google_id IS NOT NULL AND created_at >= ?", w())),
+                    Self::item("Com senha", self.count("SELECT COUNT(*) FROM users WHERE bot_server_id IS NULL AND google_id IS NULL AND created_at >= ?", w())),
+                    Self::item("Email confirmado", self.count("SELECT COUNT(*) FROM users WHERE bot_server_id IS NULL AND email_verified = 1 AND created_at >= ?", w())),
+                    Self::item("Já mandaram mensagem", self.count("SELECT COUNT(*) FROM users u WHERE u.bot_server_id IS NULL AND u.created_at >= ? AND EXISTS (SELECT 1 FROM messages m WHERE m.author_id = u.id)", w())),
+                    Self::item("Entraram em algum servidor", self.count("SELECT COUNT(*) FROM users u WHERE u.bot_server_id IS NULL AND u.created_at >= ? AND EXISTS (SELECT 1 FROM members m WHERE m.user_id = u.id)", w())),
+                ];
+                lists.push(json!({ "title": "Quem entrou no período", "kind": "users", "items": self.rows(
+                    &format!("SELECT {user_cols}, u.created_at, u.created_at AS at FROM users u WHERE u.bot_server_id IS NULL AND u.created_at >= ? ORDER BY u.created_at DESC LIMIT 30"),
+                    w(),
+                )}));
+                heatmap = Some(self.heatmap(&inner, &start, vec![]));
+            }
+            "active" => {
+                // Ativo = mandou mensagem ou entrou numa chamada no dia.
+                let acts = format!(
+                    "SELECT created_at, author_id AS uid FROM ({HUMAN_MSGS}) UNION ALL
+                     SELECT a.created_at, a.user_id AS uid FROM activity a JOIN users u ON u.id = a.user_id
+                     WHERE a.kind IN ('voice_join', 'music_play') AND u.bot_server_id IS NULL"
+                );
+                series = self.day_series(
+                    &format!("SELECT {DAY_BR} AS d, COUNT(DISTINCT uid) FROM ({acts}) WHERE created_at >= ? GROUP BY d"),
+                    vec![t(&since)],
+                    days,
+                );
+                let distinct = |from: &str, to: &str| {
+                    self.count(
+                        &format!("SELECT COUNT(DISTINCT uid) FROM ({acts}) WHERE created_at >= ? AND created_at < ?"),
+                        vec![t(from), t(to)],
+                    )
+                };
+                total = distinct(&start, &now);
+                previous = distinct(&prev_start, &start);
+                breakdown = vec![
+                    Self::item("Últimas 24 h", distinct(&days_ago(1), &now)),
+                    Self::item("Últimos 7 dias", distinct(&days_ago(7), &now)),
+                    Self::item("Últimos 30 dias", distinct(&days_ago(30), &now)),
+                    Self::item("Membros no total", self.count("SELECT COUNT(*) FROM users WHERE bot_server_id IS NULL", vec![])),
+                ];
+                lists.push(json!({ "title": "Quem mais conversou", "kind": "users", "unit": "mensagens", "items": self.rows(
+                    &format!("SELECT {user_cols}, COUNT(*) AS n FROM messages m JOIN users u ON u.id = m.author_id
+                              WHERE u.bot_server_id IS NULL AND m.created_at >= ? GROUP BY u.id ORDER BY n DESC LIMIT 15"),
+                    w(),
+                )}));
+                lists.push(json!({ "title": "Quem mais entrou em chamadas", "kind": "users", "unit": "entradas", "items": self.rows(
+                    &format!("SELECT {user_cols}, COUNT(*) AS n FROM activity a JOIN users u ON u.id = a.user_id
+                              WHERE a.kind = 'voice_join' AND a.created_at >= ? GROUP BY u.id ORDER BY n DESC LIMIT 15"),
+                    w(),
+                )}));
+                heatmap = Some(self.heatmap(&acts, &start, vec![]));
+            }
+            "messages" => {
+                breakdown = vec![
+                    Self::item("Em servidores", self.count("SELECT COUNT(*) FROM messages m JOIN channels c ON c.id = m.channel_id WHERE c.server_id IS NOT NULL AND m.created_at >= ?", w())),
+                    Self::item("Em conversas privadas", self.count("SELECT COUNT(*) FROM messages m JOIN channels c ON c.id = m.channel_id WHERE c.server_id IS NULL AND m.created_at >= ?", w())),
+                    Self::item("Com anexo", self.count("SELECT COUNT(DISTINCT a.message_id) FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.created_at >= ?", w())),
+                    Self::item("Editadas", self.count("SELECT COUNT(*) FROM messages WHERE edited_at IS NOT NULL AND created_at >= ?", w())),
+                ];
+                lists.push(json!({ "title": "Servidores com mais mensagens", "kind": "servers", "unit": "mensagens", "items": self.rows(
+                    "SELECT s.id, s.name, s.icon_id, COUNT(*) AS n FROM messages m JOIN channels c ON c.id = m.channel_id
+                     JOIN servers s ON s.id = c.server_id WHERE m.created_at >= ? GROUP BY s.id ORDER BY n DESC LIMIT 10",
+                    w(),
+                )}));
+                lists.push(json!({ "title": "Canais mais movimentados", "kind": "channels", "unit": "mensagens", "items": self.rows(
+                    "SELECT COALESCE(p.id, c.id) AS id, COALESCE(p.name, c.name) AS name, s.id AS server_id, s.name AS server_name, COUNT(*) AS n
+                     FROM messages m JOIN channels c ON c.id = m.channel_id LEFT JOIN channels p ON p.id = c.parent_id
+                     JOIN servers s ON s.id = c.server_id WHERE m.created_at >= ?
+                     GROUP BY COALESCE(p.id, c.id) ORDER BY n DESC LIMIT 10",
+                    w(),
+                )}));
+                lists.push(json!({ "title": "Quem mais mandou", "kind": "users", "unit": "mensagens", "items": self.rows(
+                    &format!("SELECT {user_cols}, COUNT(*) AS n FROM messages m JOIN users u ON u.id = m.author_id
+                              WHERE u.bot_server_id IS NULL AND m.created_at >= ? GROUP BY u.id ORDER BY n DESC LIMIT 10"),
+                    w(),
+                )}));
+                heatmap = Some(self.heatmap(&inner, &start, vec![]));
+            }
+            "calls" | "music" => {
+                let kind = if metric == "calls" { "voice_join" } else { "music_play" };
+                let k = || vec![t(kind), t(&start)];
+                breakdown = vec![
+                    Self::item("Pessoas diferentes", self.count("SELECT COUNT(DISTINCT user_id) FROM activity WHERE kind = ? AND created_at >= ?", k())),
+                    Self::item("Servidores diferentes", self.count("SELECT COUNT(DISTINCT server_id) FROM activity WHERE kind = ? AND created_at >= ?", k())),
+                ];
+                if metric == "calls" {
+                    breakdown.push(Self::item("Chamadas privadas", self.count("SELECT COUNT(*) FROM activity WHERE kind = ? AND server_id IS NULL AND created_at >= ?", k())));
+                }
+                lists.push(json!({ "title": "Servidores", "kind": "servers", "unit": if metric == "calls" { "entradas" } else { "músicas" }, "items": self.rows(
+                    "SELECT s.id, s.name, s.icon_id, COUNT(*) AS n FROM activity a JOIN servers s ON s.id = a.server_id
+                     WHERE a.kind = ? AND a.created_at >= ? GROUP BY s.id ORDER BY n DESC LIMIT 10",
+                    k(),
+                )}));
+                lists.push(json!({ "title": "Pessoas", "kind": "users", "unit": if metric == "calls" { "entradas" } else { "músicas" }, "items": self.rows(
+                    &format!("SELECT {user_cols}, COUNT(*) AS n FROM activity a JOIN users u ON u.id = a.user_id
+                              WHERE a.kind = ? AND a.created_at >= ? GROUP BY u.id ORDER BY n DESC LIMIT 10"),
+                    k(),
+                )}));
+                heatmap = Some(self.heatmap(&inner, &start, vec![]));
+            }
+            "servers" => {
+                breakdown = vec![
+                    Self::item("Públicos (total)", self.count("SELECT COUNT(*) FROM servers WHERE is_public = 1", vec![])),
+                    Self::item("Privados (total)", self.count("SELECT COUNT(*) FROM servers WHERE is_public = 0", vec![])),
+                    Self::item("Suspensos", self.count("SELECT COUNT(*) FROM servers WHERE suspended_at IS NOT NULL", vec![])),
+                    Self::item("Com mensagem no período", self.count("SELECT COUNT(DISTINCT c.server_id) FROM messages m JOIN channels c ON c.id = m.channel_id WHERE c.server_id IS NOT NULL AND m.created_at >= ?", w())),
+                ];
+                lists.push(json!({ "title": "Criados no período", "kind": "servers", "items": self.rows(
+                    "SELECT s.id, s.name, s.icon_id, s.created_at AS at, (SELECT COUNT(*) FROM members x WHERE x.server_id = s.id) AS n
+                     FROM servers s WHERE s.created_at >= ? ORDER BY s.created_at DESC LIMIT 20",
+                    w(),
+                ), "unit": "membros" }));
+                lists.push(json!({ "title": "Maiores servidores", "kind": "servers", "unit": "membros", "items": self.rows(
+                    "SELECT s.id, s.name, s.icon_id, (SELECT COUNT(*) FROM members x WHERE x.server_id = s.id) AS n
+                     FROM servers s ORDER BY n DESC LIMIT 10",
+                    vec![],
+                )}));
+            }
+            "attachments" => {
+                let kinds = [
+                    ("Imagens", "content_type LIKE 'image/%'"),
+                    ("Vídeos", "content_type LIKE 'video/%'"),
+                    ("Áudios", "content_type LIKE 'audio/%'"),
+                    ("Outros", "content_type NOT LIKE 'image/%' AND content_type NOT LIKE 'video/%' AND content_type NOT LIKE 'audio/%'"),
+                ];
+                for (label, cond) in kinds {
+                    let n = self.count(&format!("SELECT COUNT(*) FROM attachments WHERE {cond} AND created_at >= ?"), w());
+                    let b = self.count(&format!("SELECT COALESCE(SUM(size), 0) FROM attachments WHERE {cond} AND created_at >= ?"), w());
+                    breakdown.push(json!({ "label": label, "value": n, "bytes": b }));
+                }
+                lists.push(json!({ "title": "Quem mais enviou", "kind": "users", "unit": "bytes", "items": self.rows(
+                    &format!("SELECT {user_cols}, COALESCE(SUM(a.size), 0) AS n FROM attachments a JOIN users u ON u.id = a.uploader_id
+                              WHERE a.created_at >= ? GROUP BY u.id ORDER BY n DESC LIMIT 10"),
+                    w(),
+                )}));
+            }
+            "reports" => {
+                for (label, kind) in [("Usuários", "user"), ("Mensagens", "message"), ("Conteúdo sensível", "nsfw"), ("Bugs", "bug"), ("Melhorias", "idea")] {
+                    breakdown.push(Self::item(label, self.count("SELECT COUNT(*) FROM reports WHERE kind = ? AND created_at >= ?", vec![t(kind), t(&start)])));
+                }
+                breakdown.push(Self::item("Ainda abertas", self.count("SELECT COUNT(*) FROM reports WHERE status = 'open' AND created_at >= ?", w())));
+                lists.push(json!({ "title": "Mais denunciados", "kind": "users", "unit": "denúncias", "items": self.rows(
+                    &format!("SELECT {user_cols}, COUNT(*) AS n FROM reports r JOIN users u ON u.id = r.target_user_id
+                              WHERE r.created_at >= ? GROUP BY u.id ORDER BY n DESC LIMIT 10"),
+                    w(),
+                )}));
+            }
+            _ => {}
+        }
+        Some(json!({
+            "metric": metric,
+            "days": days,
+            "series": series,
+            "total": total,
+            "previous": previous,
+            "breakdown": breakdown,
+            "lists": lists,
+            "heatmap": heatmap,
+        }))
+    }
+
+    /// Atividade de uma pessoa para a ficha do painel. Conversas privadas entram só como número.
+    pub fn admin_user_insights(&self, id: &str) -> Value {
+        let t = |s: &str| Sql::Text(s.into());
+        let id_ = || vec![t(id)];
+        let since = days_ago(31);
+        let mine = "SELECT created_at FROM messages WHERE author_id = ?";
+        let calls = "SELECT created_at FROM activity WHERE kind = 'voice_join' AND user_id = ?";
+        let week = days_ago(7);
+        json!({
+            "series": {
+                "messages": self.count_series(mine, &since, 30, id_()),
+                "calls": self.count_series(calls, &since, 30, id_()),
+            },
+            "heatmap": self.heatmap(mine, &days_ago(90), id_()),
+            "totals": {
+                "messagesWeek": self.count("SELECT COUNT(*) FROM messages WHERE author_id = ? AND created_at >= ?", vec![t(id), t(&week)]),
+                "serverMessages": self.count("SELECT COUNT(*) FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.author_id = ? AND c.server_id IS NOT NULL", id_()),
+                "dmMessages": self.count("SELECT COUNT(*) FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.author_id = ? AND c.server_id IS NULL", id_()),
+                "dmConversations": self.count("SELECT COUNT(*) FROM channel_recipients r JOIN channels c ON c.id = r.channel_id WHERE r.user_id = ? AND c.server_id IS NULL", id_()),
+                "calls": self.count("SELECT COUNT(*) FROM activity WHERE kind = 'voice_join' AND user_id = ?", id_()),
+                "callsWeek": self.count("SELECT COUNT(*) FROM activity WHERE kind = 'voice_join' AND user_id = ? AND created_at >= ?", vec![t(id), t(&week)]),
+                "music": self.count("SELECT COUNT(*) FROM activity WHERE kind = 'music_play' AND user_id = ?", id_()),
+                "ownedServers": self.count("SELECT COUNT(*) FROM servers WHERE owner_id = ?", id_()),
+                "reportsMade": self.count("SELECT COUNT(*) FROM reports WHERE reporter_id = ?", id_()),
+                "reactions": self.count("SELECT COUNT(*) FROM message_reactions WHERE user_id = ?", id_()),
+            },
+            "lastCallAt": ok(self.c.query_row("SELECT MAX(created_at) FROM activity WHERE kind = 'voice_join' AND user_id = ?", [id], |r| r.get::<_, Option<String>>(0))),
+            "sessionsAfter": self.sessions_after(id).unwrap_or(0),
+            "topServers": self.rows(
+                "SELECT s.id, s.name, s.icon_id, COUNT(*) AS n FROM messages m JOIN channels c ON c.id = m.channel_id
+                 JOIN servers s ON s.id = c.server_id WHERE m.author_id = ? GROUP BY s.id ORDER BY n DESC LIMIT 8",
+                id_(),
+            ),
+            "moderation": self.rows(
+                "SELECT l.id, l.action, l.detail, l.created_at, u.username AS admin_username FROM admin_log l
+                 LEFT JOIN users u ON u.id = l.admin_id WHERE l.target = ? ORDER BY l.created_at DESC LIMIT 50",
+                id_(),
+            ),
+            "reportsMade": self.rows(
+                "SELECT r.id, r.kind, r.reason, r.status, r.created_at, tu.id AS target_id, tu.username AS target_username
+                 FROM reports r LEFT JOIN users tu ON tu.id = r.target_user_id WHERE r.reporter_id = ? ORDER BY r.created_at DESC LIMIT 50",
+                id_(),
+            ),
+        })
+    }
+
+    /// Atividade de um servidor para a ficha do painel.
+    pub fn admin_server_insights(&self, id: &str) -> Value {
+        let t = |s: &str| Sql::Text(s.into());
+        let id_ = || vec![t(id)];
+        let since = days_ago(31);
+        let msgs = "SELECT m.created_at FROM messages m JOIN channels c ON c.id = m.channel_id WHERE c.server_id = ?";
+        let week = days_ago(7);
+        json!({
+            "series": {
+                "messages": self.count_series(msgs, &since, 30, id_()),
+                "calls": self.count_series("SELECT created_at FROM activity WHERE kind = 'voice_join' AND server_id = ?", &since, 30, id_()),
+                "joins": self.count_series("SELECT joined_at AS created_at FROM members WHERE server_id = ?", &since, 30, id_()),
+            },
+            "heatmap": self.heatmap(msgs, &days_ago(90), id_()),
+            "totals": {
+                "messagesWeek": self.count("SELECT COUNT(*) FROM messages m JOIN channels c ON c.id = m.channel_id WHERE c.server_id = ? AND m.created_at >= ?", vec![t(id), t(&week)]),
+                "calls": self.count("SELECT COUNT(*) FROM activity WHERE kind = 'voice_join' AND server_id = ?", id_()),
+                "music": self.count("SELECT COUNT(*) FROM activity WHERE kind = 'music_play' AND server_id = ?", id_()),
+                "roles": self.count("SELECT COUNT(*) FROM roles WHERE server_id = ?", id_()),
+                "joinsWeek": self.count("SELECT COUNT(*) FROM members WHERE server_id = ? AND joined_at >= ?", vec![t(id), t(&week)]),
+                "reports": self.count("SELECT COUNT(*) FROM reports WHERE server_id = ?", id_()),
+            },
+            "topMembers": self.rows(
+                "SELECT u.id, u.username, u.display_name, u.avatar_color, u.avatar_id, COUNT(*) AS n
+                 FROM messages m JOIN channels c ON c.id = m.channel_id JOIN users u ON u.id = m.author_id
+                 WHERE c.server_id = ? AND m.created_at >= ? GROUP BY u.id ORDER BY n DESC LIMIT 10",
+                vec![t(id), t(&days_ago(30))],
+            ),
+        })
+    }
+}
+
+// ---------- termos proibidos ----------
+
+impl Q<'_> {
+    pub fn blocked_terms(&self) -> Vec<Value> {
+        self.rows(
+            "SELECT b.id, b.term, b.scope, b.note, b.created_at, u.username AS created_by_username
+             FROM blocked_terms b LEFT JOIN users u ON u.id = b.created_by ORDER BY b.created_at DESC, b.term",
+            vec![],
+        )
+    }
+
+    /// (termo, escopo) para a lista em memória.
+    pub fn blocked_term_pairs(&self) -> Vec<(String, String)> {
+        let mut st = ok(self.c.prepare("SELECT term, scope FROM blocked_terms"));
+        ok(ok(st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))).collect())
+    }
+
+    pub fn add_blocked_term(&self, term: &str, scope: &str, note: &str, by: &str) -> String {
+        let id = new_id();
+        ok(self.c.execute(
+            "INSERT INTO blocked_terms (id, term, scope, note, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            params![id, term, scope, note, by, now_iso()],
+        ));
+        id
+    }
+
+    /// Devolve o termo apagado (para o registro).
+    pub fn delete_blocked_term(&self, id: &str) -> Option<String> {
+        let term: Option<String> = ok(self
+            .c
+            .query_row("SELECT term FROM blocked_terms WHERE id = ?", [id], |r| r.get(0))
+            .optional());
+        ok(self.c.execute("DELETE FROM blocked_terms WHERE id = ?", [id]));
+        term
+    }
+
+    /// Campos que a lista confere, de todas as contas (sem bots) e servidores, para achar quem já bate.
+    pub fn blocklist_candidates(&self) -> (Vec<Value>, Vec<Value>) {
+        let users = self.rows(
+            "SELECT id, username, display_name, email, bio, pronouns, custom_status, avatar_color, avatar_id, banned_until
+             FROM users WHERE bot_server_id IS NULL AND password_hash <> 'deleted'",
+            vec![],
+        );
+        let nicks = self.rows(
+            "SELECT m.user_id, m.nickname, s.id AS server_id, s.name AS server_name FROM members m
+             JOIN servers s ON s.id = m.server_id WHERE m.nickname IS NOT NULL AND m.nickname <> ''",
+            vec![],
+        );
+        let servers = self.rows(
+            "SELECT id, name, description, icon_id FROM servers",
+            vec![],
+        );
+        let mut users = users;
+        // Apelidos por servidor entram junto da pessoa.
+        let mut by_user: std::collections::HashMap<String, Vec<Value>> = std::collections::HashMap::new();
+        for n in nicks {
+            if let Some(id) = n["userId"].as_str() {
+                by_user.entry(id.to_string()).or_default().push(n.clone());
+            }
+        }
+        for u in &mut users {
+            let id = u["id"].as_str().unwrap_or_default().to_string();
+            u["nicknames"] = json!(by_user.remove(&id).unwrap_or_default());
+        }
+        (users, servers)
+    }
+
+    /// Servidores onde a pessoa tem apelido.
+    pub fn nickname_servers(&self, user_id: &str) -> Vec<String> {
+        let mut st = ok(self.c.prepare(
+            "SELECT server_id FROM members WHERE user_id = ? AND nickname IS NOT NULL AND nickname <> ''",
+        ));
+        ok(ok(st.query_map([user_id], |r| r.get(0))).collect())
+    }
+}
+
+// ---------- por onde entram (app, navegador, celular) ----------
+
+impl Q<'_> {
+    /// Conexão nova: soma no cliente/sistema/navegador da pessoa e guarda versão, IP mascarado e país.
+    pub fn touch_client(&self, user_id: &str, c: &crate::clients::ClientInfo) {
+        let now = now_iso();
+        ok(self.c.execute(
+            "INSERT INTO user_clients (user_id, client, os, browser, version, ip_masked, country, connects, first_seen, last_seen)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?8)
+             ON CONFLICT (user_id, client, os, browser) DO UPDATE SET
+               connects = connects + 1, last_seen = ?8,
+               version = CASE WHEN ?5 <> '' THEN ?5 ELSE version END,
+               ip_masked = CASE WHEN ?6 <> '' THEN ?6 ELSE ip_masked END,
+               country = CASE WHEN ?7 <> '' THEN ?7 ELSE country END",
+            params![user_id, c.client, c.os, c.browser, c.version, c.ip, c.country, now],
+        ));
+    }
+
+    pub fn user_clients(&self, user_id: &str) -> Vec<Value> {
+        self.rows(
+            "SELECT client, os, browser, version, ip_masked, country, connects, first_seen, last_seen
+             FROM user_clients WHERE user_id = ? ORDER BY last_seen DESC",
+            vec![Sql::Text(user_id.into())],
+        )
+    }
+
+    /// Pessoas diferentes por cliente e por sistema que entraram nos últimos `days` dias.
+    pub fn client_summary(&self, days: i64) -> Value {
+        let since = days_ago(days);
+        let by = |col: &str| {
+            self.rows(
+                &format!(
+                    "SELECT c.{col} AS label, COUNT(DISTINCT c.user_id) AS value FROM user_clients c
+                     JOIN users u ON u.id = c.user_id WHERE u.bot_server_id IS NULL AND c.last_seen >= ?
+                     GROUP BY c.{col} ORDER BY value DESC"
+                ),
+                vec![Sql::Text(since.clone())],
+            )
+        };
+        let versions = self.rows(
+            "SELECT c.version AS label, COUNT(DISTINCT c.user_id) AS value FROM user_clients c
+             WHERE c.client = 'desktop' AND c.version <> '' AND c.last_seen >= ? GROUP BY c.version ORDER BY value DESC LIMIT 8",
+            vec![Sql::Text(since.clone())],
+        );
+        json!({
+            "days": days,
+            "clients": by("client"),
+            "os": by("os"),
+            "browsers": by("browser"),
+            "versions": versions,
+            "countries": self.rows(
+                "SELECT c.country AS label, COUNT(DISTINCT c.user_id) AS value FROM user_clients c
+                 WHERE c.country <> '' AND c.last_seen >= ? GROUP BY c.country ORDER BY value DESC LIMIT 10",
+                vec![Sql::Text(since)],
+            ),
+        })
     }
 }

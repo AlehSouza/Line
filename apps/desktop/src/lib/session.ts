@@ -3,7 +3,7 @@
 import { loadIgnored } from './ignored';
 import type { ClientToServerEvents, Message, ServerToClientEvents } from '@line/shared';
 import { io, type Socket } from 'socket.io-client';
-import { api, configureApi, DEFAULT_SERVER_URL, fileUrl } from './api';
+import { api, ApiError, configureApi, DEFAULT_SERVER_URL, fileUrl } from './api';
 import { actions, currentChannelId, dmTitle, firstTextChannel, mentionsToText, useLine, type View } from './store';
 import { bindVoiceSocket, syncVoice, unbindVoice } from './voice';
 import { bindMusicSocket, syncMusic } from './music';
@@ -82,25 +82,66 @@ export function savedServerUrl() {
   return DEFAULT_SERVER_URL;
 }
 
-/** Tenta reabrir a sessão salva. Retorna true se conseguiu. */
-export async function restoreSession(): Promise<boolean> {
+/** Falha de rede ou servidor fora do ar (não é sessão inválida): tenta de novo. */
+const isOffline = (e: unknown) => !(e instanceof ApiError) || e.status === 0 || e.status === 408 || e.status === 429 || e.status >= 500;
+
+/** Espera um pouco antes de tentar de novo; volta na hora se a internet voltar. */
+function waitRetry(attempt: number) {
+  const ms = Math.min(1000 * 2 ** attempt, 5000);
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(t);
+      window.removeEventListener('online', done);
+      resolve();
+    };
+    const t = setTimeout(done, ms);
+    window.addEventListener('online', done);
+  });
+}
+
+/**
+ * Tenta reabrir a sessão salva. Retorna true se conseguiu.
+ * Sem internet (ou servidor fora do ar) fica tentando sem parar e nunca apaga a sessão;
+ * só volta false quando o servidor responde e não há sessão válida (aí o login faz sentido).
+ */
+export async function restoreSession(onOffline?: (offline: boolean) => void): Promise<boolean> {
   const serverUrl = savedServerUrl();
   // Login feito em outro servidor (antes do useline.tech) não vale aqui: começa do zero.
   if ((storage.get(STORAGE_URL) ?? serverUrl) !== serverUrl) tokenStore.set(null);
   const token = tokenStore.get();
   useLine.setState({ serverUrl });
-  configureApi({ baseUrl: serverUrl, token, onUnauthorized: logout });
-  if (!token) return false;
-  try {
-    const me = await api.me();
-    useLine.setState({ token });
-    actions.setMe(me);
-    await bootstrap();
-    return true;
-  } catch {
-    tokenStore.set(null);
-    configureApi({ token: null });
-    return false;
+  // Durante a tentativa um 401 não desloga sozinho: quem decide é o laço abaixo.
+  configureApi({ baseUrl: serverUrl, token, onUnauthorized: () => {} });
+  for (let attempt = 0; ; attempt++) {
+    try {
+      if (!token) {
+        // Sem sessão: só mostra o login quando o servidor responde.
+        await api.authConfig();
+        onOffline?.(false);
+        configureApi({ onUnauthorized: logout });
+        return false;
+      }
+      const me = await api.me();
+      useLine.setState({ token });
+      actions.setMe(me);
+      await bootstrap();
+      onOffline?.(false);
+      configureApi({ onUnauthorized: logout });
+      return true;
+    } catch (e) {
+      if (isOffline(e)) {
+        useLine.setState({ token: null });
+        onOffline?.(true);
+        await waitRetry(attempt);
+        continue;
+      }
+      // O servidor respondeu e a sessão não vale mais: aí sim vai para o login.
+      tokenStore.set(null);
+      useLine.setState({ token: null });
+      configureApi({ token: null, onUnauthorized: logout });
+      onOffline?.(false);
+      return false;
+    }
   }
 }
 
@@ -366,12 +407,18 @@ export function sendTyping(channelId: string) {
   socket?.emit('typing:start', { channelId });
 }
 
+/** Versão do app desktop (o painel admin mostra por onde cada pessoa entra). No navegador fica vazio. */
+function appVersion() {
+  const v = typeof window !== 'undefined' ? window.line?.version : undefined;
+  return v && !v.startsWith('__') ? v : undefined;
+}
+
 function connectSocket() {
   const { serverUrl, token } = useLine.getState();
   socket?.disconnect();
   firstReady = true;
   useLine.setState({ connection: 'connecting' });
-  const s: LineSocket = io(serverUrl, { auth: { token }, transports: ['websocket'] });
+  const s: LineSocket = io(serverUrl, { auth: { token, version: appVersion() }, transports: ['websocket'] });
   socket = s;
   bindVoiceSocket(s, useLine.getState().me!.id);
   bindMusicSocket(s);
