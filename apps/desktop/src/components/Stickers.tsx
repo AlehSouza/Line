@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { hasPerm, Perm } from "@line/shared";
 import { api, fileUrl } from "@/lib/api";
 import { placeAround, useFloating } from "@/lib/floating";
-import { decodeFile, trimToWav, waveform } from "@/lib/sounds";
+import { decodeFile, trimToWav } from "@/lib/sounds";
 import { permsOf, useLine } from "@/lib/store";
 import {
   ensureSticker,
@@ -17,6 +17,7 @@ import {
   resampleAudio,
   staticSticker,
   stickerApi,
+  stickerAudioProgress,
   stickerKind,
   toggleStickerAudio,
   useStickers,
@@ -24,6 +25,7 @@ import {
 } from "@/lib/stickers";
 import { confirmDialog, showError, toast } from "./Dialogs";
 import { EMOJI_FONT, EmojiPicker } from "./EmojiPicker";
+import { SoundTrimmer } from "./SoundTrimmer";
 import { Button, cx, Icons, Input, Modal } from "./ui";
 
 function norm(s: string) {
@@ -71,17 +73,53 @@ function ServerDot({ serverId, size = 28 }: { serverId: string; size?: number })
   );
 }
 
-/** Selo redondo de áudio no canto da figurinha (círculo perfeito). */
+/** Selo redondo de áudio no canto da figurinha (círculo perfeito): fundo
+ *  translúcido para a figurinha aparecer por trás e um anel que se esvazia
+ *  conforme o áudio toca, como na música favorita do perfil. */
 function AudioBadge({ playing, size = 24 }: { playing?: boolean; size?: number }) {
+  const ring = useRef<SVGCircleElement>(null);
+  const R = 45;
+  const C = 2 * Math.PI * R;
+
+  useEffect(() => {
+    if (!playing) return;
+    let raf = 0;
+    const tick = () => {
+      ring.current?.style.setProperty("stroke-dashoffset", `${stickerAudioProgress() * C}`);
+      raf = requestAnimationFrame(tick);
+    };
+    tick();
+    return () => cancelAnimationFrame(raf);
+  }, [playing, C]);
+
   return (
     <span
-      className={cx(
-        "pointer-events-none absolute right-1 bottom-1 flex aspect-square shrink-0 items-center justify-center rounded-full p-0 leading-none text-white shadow",
-        playing ? "bg-accent" : "bg-black/65",
-      )}
+      className="pointer-events-none absolute right-1 bottom-1 flex aspect-square shrink-0 items-center justify-center rounded-full bg-black/35 p-0 leading-none text-white backdrop-blur-[2px]"
       style={{ width: size, height: size, minWidth: size, minHeight: size }}
     >
-      {playing ? <Icons.Pause size={size * 0.55} /> : <Icons.Speaker size={size * 0.55} />}
+      <svg viewBox="0 0 100 100" className="absolute inset-0 h-full w-full -rotate-90" aria-hidden>
+        <circle cx="50" cy="50" r={R} fill="none" strokeWidth="8" stroke="rgba(255,255,255,0.3)" />
+        {playing && (
+          <circle
+            ref={ring}
+            cx="50"
+            cy="50"
+            r={R}
+            fill="none"
+            strokeWidth="8"
+            strokeLinecap="round"
+            strokeDasharray={C}
+            strokeDashoffset={0}
+            className="stroke-accent"
+            style={{ stroke: "var(--color-accent)" }}
+          />
+        )}
+      </svg>
+      {playing ? (
+        <Icons.Pause size={size * 0.5} className="relative drop-shadow" />
+      ) : (
+        <Icons.Speaker size={size * 0.5} className="relative drop-shadow" />
+      )}
     </span>
   );
 }
@@ -315,10 +353,7 @@ export function StickerMessage({ stickerId, messageId }: { stickerId: string; me
       type="button"
       title={`${title} · clique para ${playing ? "parar" : "ouvir"}`}
       onClick={() => toggleStickerAudio(messageId, sticker.audioUrl!)}
-      className={cx(
-        "relative mt-1 block aspect-square w-40 transition-transform active:scale-95",
-        playing && "animate-pulse",
-      )}
+      className="relative mt-1 block aspect-square w-40 transition-transform active:scale-95"
     >
       {img}
       <AudioBadge playing={playing} size={28} />
@@ -445,7 +480,6 @@ export function StickerSettings({ serverId }: { serverId: string }) {
 
 // ---------- enviar / editar uma figurinha ----------
 
-const BARS = 80;
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 
 function StickerModal({
@@ -696,7 +730,7 @@ function StickerModal({
   );
 }
 
-/** Corte do áudio: arraste as alças ou o trecho inteiro; até 10 s. */
+/** Corte do áudio: o mesmo editor dos efeitos sonoros, com zoom; até 10 s. */
 function AudioTrim({
   buf,
   fileName,
@@ -708,36 +742,34 @@ function AudioTrim({
   buf: AudioBuffer;
   fileName: string;
   range: [number, number];
-  setRange: (fn: (r: [number, number]) => [number, number]) => void;
+  setRange: (r: [number, number]) => void;
   onRemove: () => void;
   onChange: () => void;
 }) {
-  const wave = useRef<HTMLDivElement>(null);
-  const peaks = useMemo(() => waveform(buf, BARS), [buf]);
   const [head, setHead] = useState<number | null>(null);
   const stopRef = useRef<(() => void) | null>(null);
-  const duration = buf.duration;
-  const len = range[1] - range[0];
-  const max = MAX_STICKER_AUDIO_SECONDS;
 
   useEffect(() => () => stopRef.current?.(), []);
   useEffect(() => () => stopRef.current?.(), [buf]);
 
-  const toggle = () => {
-    if (stopRef.current) return stopRef.current();
+  /** Toca o pedaço [from, to] (o trecho inteiro ou uma ponta do corte). */
+  const play = (from: number, to: number) => {
+    stopRef.current?.();
+    if (to <= from) return;
     const ctx = new AudioContext();
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.connect(ctx.destination);
     const startedAt = ctx.currentTime;
-    src.start(0, range[0], len);
+    src.start(0, from, to - from);
     let raf = 0;
     const tick = () => {
-      setHead(range[0] + (ctx.currentTime - startedAt));
+      setHead(from + (ctx.currentTime - startedAt));
       raf = requestAnimationFrame(tick);
     };
     tick();
     const stop = () => {
+      if (stopRef.current !== stop) return;
       cancelAnimationFrame(raf);
       try {
         src.stop();
@@ -752,42 +784,8 @@ function AudioTrim({
     stopRef.current = stop;
   };
 
-  /** 0 = início, 1 = fim, 2 = arrastar o trecho inteiro. */
-  const drag = (which: 0 | 1 | 2) => (e: React.PointerEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    stopRef.current?.();
-    const el = wave.current;
-    if (!el) return;
-    const r0 = el.getBoundingClientRect();
-    const at = (x: number) => Math.max(0, Math.min(1, (x - r0.left) / r0.width)) * duration;
-    const grab = at(e.clientX);
-    const start = range;
-    const move = (ev: PointerEvent) => {
-      const t = at(ev.clientX);
-      setRange(([a, b]) => {
-        if (which === 2) {
-          const w = start[1] - start[0];
-          const na = Math.max(0, Math.min(duration - w, start[0] + (t - grab)));
-          return [na, na + w];
-        }
-        if (which === 0) return [Math.min(Math.max(t, b - max, 0), b - 0.1), b];
-        return [a, Math.max(Math.min(t, a + max, duration), a + 0.1)];
-      });
-    };
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-  };
-
-  const pct = (t: number) => (duration ? (t / duration) * 100 : 0);
-  const fmt = (t: number) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, "0")}`;
-
   return (
-    <div className="rounded-lg bg-main p-3">
+    <div>
       <div className="mb-2 flex items-center gap-2 text-xs text-muted">
         <span className="min-w-0 flex-1 truncate">{fileName}</span>
         <button onClick={onChange} className="hover:text-fg">
@@ -797,60 +795,16 @@ function AudioTrim({
           <Icons.Trash size={14} />
         </button>
       </div>
-      <div className="flex items-center gap-3">
-        <div className="flex w-12 shrink-0 flex-col items-center gap-1">
-          <button
-            onClick={toggle}
-            title={head != null ? "Parar" : "Ouvir o trecho"}
-            className="flex aspect-square h-8 w-8 min-w-8 items-center justify-center rounded-full p-0 text-fg hover:bg-hover"
-          >
-            {head != null ? <Icons.Pause size={16} /> : <Icons.Play size={16} />}
-          </button>
-          <span className="text-[11px] font-semibold text-sun">{len.toFixed(1)}s</span>
-        </div>
-        <div ref={wave} className="relative h-16 flex-1 touch-none select-none">
-          <div className="absolute inset-0 flex items-center gap-px">
-            {peaks.map((p, i) => {
-              const t = ((i + 0.5) / BARS) * duration;
-              const inside = t >= range[0] && t <= range[1];
-              return (
-                <span
-                  key={i}
-                  className={cx("flex-1 rounded-sm", inside ? "bg-fg" : "bg-edge")}
-                  style={{ height: `${Math.max(6, p * 100)}%` }}
-                />
-              );
-            })}
-          </div>
-          <span
-            onPointerDown={drag(2)}
-            title="Arraste para mover o trecho"
-            className="absolute inset-y-0 cursor-grab bg-accent/15 active:cursor-grabbing"
-            style={{ left: `${pct(range[0])}%`, width: `${pct(len)}%` }}
-          />
-          {head != null && (
-            <span className="pointer-events-none absolute inset-y-0 w-0.5 bg-accent" style={{ left: `${pct(head)}%` }} />
-          )}
-          {([0, 1] as const).map((w) => (
-            <span
-              key={w}
-              onPointerDown={drag(w)}
-              title={w === 0 ? "Início do corte" : "Fim do corte"}
-              className="absolute inset-y-0 -ml-2 flex w-4 cursor-ew-resize items-center justify-center"
-              style={{ left: `${pct(range[w])}%` }}
-            >
-              <span className="h-full w-0.5 bg-fg" />
-              <span className="absolute h-5 w-2 rounded-sm bg-fg" />
-            </span>
-          ))}
-        </div>
-      </div>
-      <p className="mt-1.5 flex justify-between text-[11px] text-muted">
-        <span>
-          {fmt(range[0])} até {fmt(range[1])}
-        </span>
-        {duration > max && <span>Arraste para escolher até {max} segundos</span>}
-      </p>
+      <SoundTrimmer
+        buf={buf}
+        range={range}
+        setRange={setRange}
+        head={head}
+        playing={head != null}
+        onPlay={play}
+        onStop={() => stopRef.current?.()}
+        max={MAX_STICKER_AUDIO_SECONDS}
+      />
     </div>
   );
 }

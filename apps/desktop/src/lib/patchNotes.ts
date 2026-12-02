@@ -136,8 +136,8 @@ export const PATCH_NOTES: PatchNote[] = [
       },
       {
         icon: 'volume',
-        title: 'Recorte de efeitos sonoros com zoom',
-        text: 'Ao enviar um efeito sonoro, dá para aproximar a faixa com a roda do mouse ou com os botões de zoom, e o Line aproxima sozinho quando você insiste em ajustar um ponto. As alças mostram o tempo exato, as setas fazem ajuste fino e, ao soltar, você ouve na hora como ficou o começo ou o fim do corte.',
+        title: 'Recorte de áudio com zoom',
+        text: 'Ao enviar um efeito sonoro ou o áudio de uma figurinha, dá para aproximar a faixa com a roda do mouse ou com os botões de zoom, e o Line aproxima sozinho quando você insiste em ajustar um ponto. As alças mostram o tempo exato, as setas fazem ajuste fino e, ao soltar, você ouve na hora como ficou o começo ou o fim do corte.',
       },
       {
         icon: 'shield',

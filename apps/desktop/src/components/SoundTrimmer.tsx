@@ -188,6 +188,7 @@ export function SoundTrimmer({
   playing,
   onPlay,
   onStop,
+  max = MAX_SOUND_SECONDS,
 }: {
   buf: AudioBuffer;
   range: Range;
@@ -197,6 +198,8 @@ export function SoundTrimmer({
   /** Toca de `from` até `to` (segundos). */
   onPlay: (from: number, to: number) => void;
   onStop: () => void;
+  /** Tamanho máximo do trecho (s). */
+  max?: number;
 }) {
   const duration = buf.duration;
   const peaks = useMemo(() => buildPeaks(buf), [buf]);
@@ -315,11 +318,11 @@ export function SoundTrimmer({
   const moveHandle = (which: 0 | 1, t: number) => {
     const [a, b] = rangeRef.current;
     if (which === 0) {
-      const na = Math.min(Math.max(t, b - MAX_SOUND_SECONDS, 0), b - MIN_LEN);
+      const na = Math.min(Math.max(t, b - max, 0), b - MIN_LEN);
       setRange([na, b]);
     } else {
       const nb = Math.max(
-        Math.min(t, a + MAX_SOUND_SECONDS, duration),
+        Math.min(t, a + max, duration),
         a + MIN_LEN,
       );
       setRange([a, nb]);
@@ -411,9 +414,9 @@ export function SoundTrimmer({
       } else {
         let a = Math.min(t0, t);
         let b = Math.max(t0, t);
-        if (b - a > MAX_SOUND_SECONDS) {
-          if (t < t0) a = b - MAX_SOUND_SECONDS;
-          else b = a + MAX_SOUND_SECONDS;
+        if (b - a > max) {
+          if (t < t0) a = b - max;
+          else b = a + max;
         }
         if (b - a < MIN_LEN) b = Math.min(duration, a + MIN_LEN);
         setRange([a, b]);
@@ -525,10 +528,10 @@ export function SoundTrimmer({
             <div
               className={cx(
                 "tabular-nums",
-                len > MAX_SOUND_SECONDS + 0.01 ? "text-danger" : "text-sun",
+                len > max + 0.01 ? "text-danger" : "text-sun",
               )}
             >
-              {len.toFixed(2)}s de {MAX_SOUND_SECONDS}s
+              {len.toFixed(2)}s de {max}s
             </div>
           </div>
           <button
@@ -622,7 +625,7 @@ export function SoundTrimmer({
         )}
       </div>
       <p className="text-xs text-muted">
-        Arraste as alças ou desenhe um trecho na onda (até {MAX_SOUND_SECONDS}{" "}
+        Arraste as alças ou desenhe um trecho na onda (até {max}{" "}
         segundos). Use a roda do mouse para aproximar e Shift + roda para andar.
       </p>
     </div>

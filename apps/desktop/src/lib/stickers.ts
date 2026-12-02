@@ -168,6 +168,13 @@ export function bindStickersSocket(s: LineSocket) {
 
 let audio: HTMLAudioElement | null = null;
 
+/** Quanto do áudio da figurinha que está tocando já foi (0 a 1). */
+export function stickerAudioProgress(): number {
+  const a = audio;
+  if (!a || !Number.isFinite(a.duration) || !a.duration) return 0;
+  return Math.min(1, a.currentTime / a.duration);
+}
+
 /** Toca (ou para, se já estiver tocando) o áudio de uma figurinha. */
 export function toggleStickerAudio(key: string, url: string) {
   const playing = get().playing;
