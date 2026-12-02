@@ -53,6 +53,105 @@ export type PatchNote = {
 
 export const PATCH_NOTES: PatchNote[] = [
   {
+    id: '2026-12-02',
+    title: 'Ache qualquer mensagem pela data',
+    intro: 'A busca de mensagens ficou mais esperta para encontrar aquela conversa antiga.',
+    highlights: [
+      {
+        icon: 'sparkles',
+        title: 'Emojis do seu servidor',
+        text: 'Cada servidor agora pode ter os próprios emojis, estáticos ou animados. É só digitar :nome: ou escolher no seletor para usar nas mensagens e reações, e quem gerencia o servidor pode dar um som curto para o emoji, que toca quando alguém clica nele.',
+      },
+      {
+        icon: 'image',
+        title: 'Figurinhas do servidor',
+        text: 'Cada servidor agora pode ter as próprias figurinhas: paradas, animadas e, nas duas, com um áudio curto que toca quando alguém clica nela. Quem gerencia o servidor envia em Configurações do servidor, Figurinhas, e todo mundo manda pelo novo botão ao lado do GIF, inclusive nas conversas privadas.',
+      },
+      {
+        icon: 'eye',
+        title: 'Estatísticas do servidor',
+        text: 'Quem é dono de um servidor ganhou a aba Estatísticas nas configurações: veja quem entrou e quem saiu, quantas mensagens e quanto tempo de voz rolaram, os horários de pico e os canais e as pessoas mais ativas nos últimos 7, 30 ou 90 dias.',
+      },
+      {
+        icon: 'shield',
+        title: 'Boas-vindas e escolha de cargos',
+        text: 'Quem entra num servidor agora pode responder algumas perguntas sobre o que curte e ganha os cargos das respostas sozinho. O dono monta as perguntas em Config. do servidor, na aba Boas-vindas, e quem já está no servidor escolhe os seus em "Escolher cargos", no menu do servidor.',
+      },
+      {
+        icon: 'clock',
+        title: 'Lembrete dos eventos',
+        text: 'Marcou Vou num evento do servidor? O Line avisa 15 minutos antes e de novo quando ele começa, com um botão para entrar direto na call do evento.',
+      },
+      {
+        icon: 'clock',
+        title: 'Buscar por data',
+        text: 'Na busca do servidor ou da conversa privada, use os filtros durante:, antes: e depois: e escolha o dia num calendário, ou digite hoje, ontem ou uma data como 25/12/2026. Dá para juntar com de: para achar o que uma pessoa disse num dia específico.',
+      },
+      {
+        icon: 'headphones',
+        title: 'Música do Agente na chamada privada',
+        text: 'Numa chamada privada, digite /play com o link ou o nome da música e o Agente toca para todo mundo da chamada. Quem está na chamada pode pausar, pular, voltar e parar sem votação.',
+      },
+      {
+        icon: 'shield',
+        title: 'Conta oficial do Line',
+        text: 'Avisos importantes sobre a sua conta agora chegam numa conversa privada com a conta oficial do Line, que tem o selo OFICIAL. Ela avisa, por exemplo, quando a sua senha ou o seu email mudam, e ninguém consegue se passar por ela.',
+      },
+      {
+        icon: 'zap',
+        title: 'Enquete rápida na chamada',
+        text: 'No canal de voz ou na chamada privada, toque no botão de enquete, escreva a pergunta, coloque até 5 opções e escolha um tempo curto. A enquete aparece para todo mundo da chamada, cada um vota com um clique e o resultado vai mudando ao vivo até o tempo acabar.',
+      },
+      {
+        icon: 'clock',
+        title: 'Enquetes com prazo',
+        text: 'Ao criar uma enquete no chat, escolha até quando dá para votar: de 1 hora até 1 semana, ou sem prazo. A enquete mostra quanto tempo falta, quem criou pode encerrar antes e, no fim, a opção vencedora ganha um troféu.',
+      },
+      {
+        icon: 'message',
+        title: 'Canal fórum',
+        text: 'Um tipo novo de canal: cada post tem título, tags e a própria conversa. Busque pelo título, filtre por tag e ordene por atividade ou data, ótimo para dúvidas, ideias e guias.',
+      },
+      {
+        icon: 'clock',
+        title: 'Mensagens agendadas',
+        text: 'No + da caixa de texto, escolha Agendar mensagem, escreva e marque o dia e a hora: ela sai sozinha, mesmo com o Line fechado. Em cima da caixa aparecem as que estão esperando, para editar, enviar na hora ou cancelar.',
+      },
+      {
+        icon: 'clock',
+        title: 'Lembrar-me desta mensagem',
+        text: 'Clique com o botão direito numa mensagem e escolha Lembrar-me, como em 1 hora ou amanhã às 9h. Na hora marcada o Line te avisa e leva você direto até ela. Tudo fica na página Salvos, na aba Lembretes.',
+      },
+      {
+        icon: 'mic',
+        title: 'Canal palco',
+        text: 'Crie um canal do tipo Palco para lives e eventos: só quem está no palco fala, e a plateia ouve e levanta a mão para pedir a vez. Quem modera chama as pessoas para o palco e manda de volta para a plateia com um clique. Dá para ligar o modo palco num canal de voz que já existe, em Editar canal.',
+      },
+    ],
+    improvements: [
+      {
+        icon: 'shield',
+        title: '15 dias para voltar',
+        text: 'Pediu para excluir a sua conta? Ela fica inativa por 15 dias antes de ser apagada de vez. Se mudar de ideia, é só entrar de novo dentro desse prazo que tudo volta como estava, e a conta oficial do Line avisa que a sua conta foi restaurada.',
+      },
+      {
+        icon: 'volume',
+        title: 'Recorte de efeitos sonoros com zoom',
+        text: 'Ao enviar um efeito sonoro, dá para aproximar a faixa com a roda do mouse ou com os botões de zoom, e o Line aproxima sozinho quando você insiste em ajustar um ponto. As alças mostram o tempo exato, as setas fazem ajuste fino e, ao soltar, você ouve na hora como ficou o começo ou o fim do corte.',
+      },
+      {
+        icon: 'shield',
+        title: 'Atualização que não deixa o Line sumir',
+        text: 'Se uma atualização não conseguir terminar de instalar, o Line abre normalmente na versão de antes e avisa você, com as opções de tentar de novo ou baixar o instalador completo. Antes ele podia fechar e não abrir mais.',
+      },
+      {
+        icon: 'refresh',
+        title: 'Mais recentes ou mais antigas',
+        text: 'Nos resultados da busca, escolha se quer ver primeiro as mensagens mais recentes ou as mais antigas.',
+      },
+    ],
+  },
+  {
     id: '2026-12-01',
     title: 'Canais de voz em ordem',
     intro: 'Ficou mais fácil achar quem está na chamada.',

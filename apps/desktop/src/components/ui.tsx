@@ -373,7 +373,7 @@ const icon = (C: LucideIcon) =>
   };
 
 /** Ícone de um canal na lista: canais base têm o seu; voz = alto-falante; texto = #. */
-export function channelIcon(c: { type: string; base?: string; isPrivate?: boolean; nsfw?: boolean }) {
+export function channelIcon(c: { type: string; base?: string; isPrivate?: boolean; nsfw?: boolean; stage?: boolean }) {
   switch (c.base) {
     case 'rules':
       return Icons.BookCheck;
@@ -384,10 +384,25 @@ export function channelIcon(c: { type: string; base?: string; isPrivate?: boolea
     case 'activity':
       return Icons.Gamepad;
   }
+  if (c.type === 'voice' && c.stage) return Icons.Stage;
   if (c.type === 'voice') return Icons.Speaker;
+  if (c.type === 'forum') return Icons.Forum;
   if (c.type === 'text' && c.nsfw) return Icons.HashSensitive;
   if (c.type === 'text' && c.isPrivate) return Icons.HashLock;
   return Icons.Hash;
+}
+
+/** Selo da conta oficial do Line, ao lado do nome. */
+export function OfficialTag({ className }: { className?: string }) {
+  return (
+    <span
+      title="Conta oficial do Line"
+      className={cx('inline-flex shrink-0 items-center gap-0.5 rounded bg-accent px-1 text-[9px] leading-[14px] font-bold text-on-accent', className)}
+    >
+      <L.Check size={9} strokeWidth={4} aria-hidden />
+      OFICIAL
+    </span>
+  );
 }
 
 export const Icons = {
@@ -429,6 +444,10 @@ export const Icons = {
   HeadphonesOff: icon(L.HeadphoneOff),
   Video: icon(L.Video),
   Radio: icon(L.Radio),
+  /** Canal palco. */
+  Stage: icon(L.Podcast),
+  /** Levantar a mão (canal palco). */
+  Hand: icon(L.Hand),
   Live: icon(L.TvMinimalPlay),
   VideoOff: icon(L.VideoOff),
   Screen: icon(L.MonitorUp),
@@ -450,6 +469,9 @@ export const Icons = {
   Sliders: icon(L.SlidersHorizontal),
   Paperclip: icon(L.Paperclip),
   Thread: icon(L.MessagesSquare),
+  /** Canal fórum (lista de posts). */
+  Forum: icon(L.LayoutList),
+  Tag: icon(L.Tag),
   File: icon(L.File),
   FileText: icon(L.FileText),
   Download: icon(L.Download),

@@ -281,10 +281,18 @@ pub struct CreatePoll {
     pub options: Vec<String>,
     #[serde(default)]
     pub multi: bool,
+    /// Prazo para votar em segundos (None/0 = sem prazo). Até 7 dias.
+    #[serde(default)]
+    pub duration_secs: Option<i64>,
 }
 
 impl CreatePoll {
     pub fn check(mut self) -> ApiResult<Self> {
+        if let Some(d) = self.duration_secs
+            && !(0..=7 * 24 * 3600).contains(&d)
+        {
+            return Err(validation("O prazo da enquete pode ser de até 7 dias"));
+        }
         self.question = self.question.trim().to_string();
         text(&self.question, 1, 300, "A pergunta")?;
         self.options = self
@@ -306,6 +314,10 @@ impl CreatePoll {
 /// Reação: um emoji Unicode (pode ter modificadores, ZWJ e bandeiras), sem letras, números ou espaços.
 pub fn reaction_emoji(raw: &str) -> ApiResult<String> {
     let e = raw.trim();
+    // Emoji personalizado do servidor: <:nome:id>.
+    if crate::emojis::token_id(e).is_some() {
+        return Ok(e.to_string());
+    }
     let n = e.chars().count();
     if n == 0
         || n > 16
@@ -652,12 +664,14 @@ pub struct CreateChannel {
     pub member_ids: Option<Vec<String>>,
     /// Cargos que podem ver o canal privado.
     pub role_ids: Option<Vec<String>>,
+    /// Canal de voz no modo palco.
+    pub stage: Option<bool>,
 }
 
 impl CreateChannel {
     pub fn check(mut self) -> ApiResult<Self> {
         let kind = self.kind.get_or_insert_with(|| "text".into());
-        if kind != "text" && kind != "voice" {
+        if kind != "text" && kind != "voice" && kind != "forum" {
             return Err(validation("Tipo de canal inválido"));
         }
         self.name = channel_name_for(kind, &self.name)?;
@@ -692,6 +706,37 @@ pub struct UpdateChannel {
     pub look: Option<Option<serde_json::Value>>,
     /// Só canal de voz: máximo de pessoas conectadas (0 = sem limite, até 99).
     pub user_limit: Option<u32>,
+    /// Só canal de voz: modo palco.
+    pub stage: Option<bool>,
+    /// Só canal fórum: a lista inteira de tags (sem id = tag nova).
+    pub forum_tags: Option<Vec<ForumTagInput>>,
+    /// Só post de fórum: as tags escolhidas.
+    pub tag_ids: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+pub struct ForumTagInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub emoji: Option<String>,
+}
+
+/// Até 20 tags por fórum, nome de 1 a 24 letras; emoji curto e opcional.
+fn forum_tags(tags: &mut [ForumTagInput]) -> ApiResult<()> {
+    if tags.len() > 20 {
+        return Err(validation("O fórum pode ter até 20 tags"));
+    }
+    for t in tags.iter_mut() {
+        t.name = SPACES_RE.replace_all(t.name.trim(), " ").into_owned();
+        text(&t.name, 1, 24, "O nome da tag")?;
+        t.emoji = t.emoji.take().map(|e| e.trim().to_string()).filter(|e| !e.is_empty());
+        if t.emoji.as_ref().is_some_and(|e| e.chars().count() > 16) {
+            return Err(validation("Emoji da tag inválido"));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -712,7 +757,13 @@ pub struct ChannelAccessInput {
 }
 
 impl UpdateChannel {
-    pub fn check(self) -> ApiResult<Self> {
+    pub fn check(mut self) -> ApiResult<Self> {
+        if let Some(t) = &mut self.forum_tags {
+            forum_tags(t)?;
+        }
+        if self.tag_ids.as_ref().is_some_and(|t| t.len() > 5) {
+            return Err(validation("Escolha até 5 tags"));
+        }
         // O formato do nome depende do tipo do canal: a rota aplica channel_name_for.
         if let Some(n) = &self.name {
             text(n.trim(), 1, 100, "O nome do canal")?;
@@ -807,6 +858,9 @@ pub struct CreateThread {
     pub name: String,
     #[serde(default)]
     pub message_id: Option<String>,
+    /// Post de fórum: tags escolhidas.
+    #[serde(default)]
+    pub tag_ids: Vec<String>,
     #[serde(default)]
     pub attachment_id: Option<String>,
 }
@@ -815,6 +869,9 @@ impl CreateThread {
     pub fn check(mut self) -> ApiResult<Self> {
         self.name = self.name.trim().to_string();
         text(&self.name, 1, 100, "O nome da conversa")?;
+        if self.tag_ids.len() > 5 {
+            return Err(validation("Escolha até 5 tags"));
+        }
         Ok(self)
     }
 }

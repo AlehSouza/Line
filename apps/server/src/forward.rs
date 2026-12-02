@@ -71,6 +71,9 @@ async fn forward(State(app): S, Me(me): Me, Path(id): Path<String>, b: Bytes) ->
             Some(c) if q.can_access(&me, &c.id) => c,
             _ => return Err(not_found("Canal")),
         };
+        if channel.server_id.is_none() && crate::official::is_official_dm(&q, &channel.id) {
+            return Err(forbidden("A conta oficial do Line não recebe mensagens"));
+        }
         match &channel.server_id {
             Some(sid) => {
                 if source.server_id.as_deref() != Some(sid.as_str()) {

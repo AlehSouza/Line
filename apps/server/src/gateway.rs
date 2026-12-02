@@ -193,6 +193,7 @@ impl App {
     pub fn leave_voice(&self, q: &Q, user_id: &str) {
         let left = lock(&self.voice).leave(user_id);
         if let Some((state, cleared)) = left {
+            q.log_voice_session(&state);
             self.to_channel(
                 q,
                 &state.channel_id,
@@ -208,6 +209,7 @@ impl App {
                 );
             }
             self.music_on_voice_left(q, &state.channel_id);
+            self.quick_poll_on_voice_left(q, &state.channel_id);
         }
     }
 
@@ -298,6 +300,7 @@ async fn on_connect(
         let _ = s.emit("voice:snapshot", &states);
         let _ = s.emit("voice:statuses", &statuses);
         let _ = s.emit("music:snapshot", &app.music_snapshot(&q, &user_id));
+        let _ = s.emit("voicepoll:snapshot", &app.quick_poll_snapshot(&q, &user_id));
     }
 
     s.on("typing:start", typing_start);
@@ -314,9 +317,13 @@ async fn on_connect(
     s.on("voice:sync", voice_sync);
     s.on("voice:sound", voice_sound);
     s.on("voice:decline", voice_decline);
+    s.on("voice:stage", voice_stage);
     s.on("music:control", music_control);
     s.on("music:report", music_report);
     s.on("music:sync", music_sync);
+    s.on("voicepoll:start", voicepoll_start);
+    s.on("voicepoll:vote", voicepoll_vote);
+    s.on("voicepoll:end", voicepoll_end);
     s.on_disconnect(on_disconnect);
 }
 
@@ -503,14 +510,24 @@ async fn voice_join(
         })
     };
     q.log_activity("voice_join", &me, channel.server_id.as_deref());
-    let state = lock(&app.voice).join(
-        &me,
-        s.id,
-        &channel.id,
-        channel.server_id.clone(),
-        truthy("muted") || !has(p, perms::SPEAK),
-        truthy("deafened"),
-    );
+    // Canal palco: quem modera já entra no palco; o resto entra na plateia, mutado.
+    let on_stage = channel.stage && is_stage_moderator(&q, &me, channel.server_id.as_deref());
+    let state = {
+        let mut voice = lock(&app.voice);
+        let state = voice.join(
+            &me,
+            s.id,
+            &channel.id,
+            channel.server_id.clone(),
+            truthy("muted") || !has(p, perms::SPEAK) || (channel.stage && !on_stage),
+            truthy("deafened"),
+        );
+        if on_stage {
+            voice.set_on_stage(&me, true).unwrap_or(state)
+        } else {
+            state
+        }
+    };
     app.to_channel(
         &q,
         &channel.id,
@@ -566,6 +583,42 @@ async fn music_sync(
     let _ = ack.send(&app.music_snapshot(&q, &me));
 }
 
+async fn voicepoll_start(
+    s: SocketRef,
+    State(app): State<AppRef>,
+    Extension(UserId(me)): Extension<UserId>,
+    TryData(d): TryData<Value>,
+    ack: AckSender,
+) {
+    let d = d.unwrap_or(Value::Null);
+    let res = match crate::quick_poll::start(app.get(), &me, s.id, &d) {
+        Ok(()) => json!({ "ok": true }),
+        Err(e) => json!({ "ok": false, "error": e }),
+    };
+    let _ = ack.send(&res);
+}
+
+async fn voicepoll_vote(
+    s: SocketRef,
+    State(app): State<AppRef>,
+    Extension(UserId(me)): Extension<UserId>,
+    TryData(d): TryData<Value>,
+) {
+    if let Ok(d) = d {
+        crate::quick_poll::vote(app.get(), &me, s.id, &d);
+    }
+}
+
+async fn voicepoll_end(
+    State(app): State<AppRef>,
+    Extension(UserId(me)): Extension<UserId>,
+    TryData(d): TryData<Value>,
+) {
+    if let Ok(d) = d {
+        crate::quick_poll::end(app.get(), &me, &d);
+    }
+}
+
 async fn voice_leave(
     s: SocketRef,
     State(app): State<AppRef>,
@@ -596,6 +649,17 @@ async fn voice_state(
         .as_deref()
         .map(|cid| q.channel_permissions(&me, cid))
         .unwrap_or(perms::ALL);
+    // Canal palco: na plateia não dá para falar, ligar a câmera nem transmitir.
+    let audience = channel_id
+        .as_deref()
+        .and_then(|cid| q.channel(cid))
+        .is_some_and(|c| c.stage)
+        && !lock(&app.voice).get(&me).is_some_and(|v| v.state.on_stage);
+    let p = if audience {
+        p & !(perms::SPEAK | perms::VIDEO | perms::STREAM)
+    } else {
+        p
+    };
     let mut patch = VoicePatch::from_json(&patch);
     // Sem "Falar" fica sempre mudo; sem "Vídeo" não liga a câmera; sem "Transmitir" não compartilha tela.
     if !has(p, perms::SPEAK) && patch.muted == Some(false) {
@@ -650,6 +714,74 @@ async fn voice_status(
             channel_id,
             "voice:status",
             &json!({ "channelId": channel_id, "status": status }),
+        );
+    }
+}
+
+/// Canal palco: quem modera (Silenciar membros ou Mover membros) sobe e desce qualquer um do palco.
+fn is_stage_moderator(q: &Q, user_id: &str, server_id: Option<&str>) -> bool {
+    server_id.is_some_and(|sid| {
+        let p = q.permissions(sid, user_id);
+        has(p, perms::MUTE_MEMBERS) || has(p, perms::MOVE_MEMBERS)
+    })
+}
+
+/// Canal palco. `action`:
+/// - `raise` / `lower`: eu levanto ou abaixo a mão (plateia).
+/// - `invite` + `userId`: quem modera sobe alguém (ou a si mesmo) para o palco.
+/// - `remove` + `userId`: quem modera desce alguém do palco; qualquer um pode descer a si mesmo.
+async fn voice_stage(
+    State(app): State<AppRef>,
+    Extension(UserId(me)): Extension<UserId>,
+    TryData(d): TryData<Value>,
+) {
+    let Ok(d) = d else { return };
+    let Some(action) = d.get("action").and_then(|c| c.as_str()) else {
+        return;
+    };
+    let target = d
+        .get("userId")
+        .and_then(|c| c.as_str())
+        .unwrap_or(&me)
+        .to_string();
+    let q = app.store.q();
+    let Some(entry) = lock(&app.voice).get(&target).cloned() else {
+        return;
+    };
+    let Some(channel) = q.channel(&entry.state.channel_id).filter(|c| c.stage) else {
+        return;
+    };
+    // Quem pede tem que estar no mesmo palco.
+    if lock(&app.voice)
+        .get(&me)
+        .is_none_or(|v| v.state.channel_id != channel.id)
+    {
+        return;
+    }
+    let moderator = is_stage_moderator(&q, &me, channel.server_id.as_deref());
+    let state = match action {
+        "raise" | "lower" if target == me => lock(&app.voice).set_hand(&me, action == "raise"),
+        "invite" if moderator => {
+            let can_speak = has(q.channel_permissions(&target, &channel.id), perms::SPEAK);
+            if !can_speak || entry.state.on_stage {
+                return;
+            }
+            lock(&app.voice).set_on_stage(&target, true)
+        }
+        "remove" if target == me || moderator => {
+            if !entry.state.on_stage {
+                return;
+            }
+            lock(&app.voice).set_on_stage(&target, false)
+        }
+        _ => return,
+    };
+    if let Some(state) = state {
+        app.to_channel(
+            &q,
+            &channel.id,
+            "voice:update",
+            &json!({ "userId": target, "channelId": channel.id, "state": state }),
         );
     }
 }

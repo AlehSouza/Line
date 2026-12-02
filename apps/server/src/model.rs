@@ -26,6 +26,9 @@ pub struct PublicUser {
     /// Estilo do nome exibido: { font, effect, colors }.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name_style: Option<serde_json::Value>,
+    /// Conta oficial do Line: selo e ninguém responde.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub official: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -147,6 +150,9 @@ pub struct Channel {
     /// Canal de voz: máximo de pessoas conectadas (0 = sem limite).
     #[serde(skip_serializing_if = "is_zero")]
     pub user_limit: u32,
+    /// Canal palco (só canal de voz): só quem está no palco fala; a plateia ouve e levanta a mão.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stage: bool,
     /// Canal base: 'rules' | 'announcements' | 'events' | 'activity'; vazio = canal comum.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub base: String,
@@ -170,6 +176,21 @@ pub struct Channel {
     pub message_count: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recipients: Option<Vec<PublicUser>>,
+    /// Só canal fórum: as tags que os posts podem usar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forum_tags: Option<Vec<ForumTag>>,
+    /// Só post de fórum (thread): as tags escolhidas.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tag_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForumTag {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<String>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -261,6 +282,10 @@ pub struct Poll {
     pub question: String,
     pub multi: bool,
     pub options: Vec<PollOption>,
+    /// Até quando dá para votar (None = sem prazo).
+    pub ends_at: Option<String>,
+    /// O prazo já passou: ninguém vota mais e o resultado fica fixo.
+    pub ended: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]

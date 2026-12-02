@@ -4,6 +4,7 @@ import { actions } from './store';
 import type { ReactNode } from 'react';
 import { ChannelMention, type MentionContext } from '@/components/Mentions';
 import { UserMention } from '@/components/UserCard';
+import { CustomEmojiImg } from '@/components/CustomEmoji';
 
 /**
  * Markdown simples e seguro (sem HTML cru):
@@ -11,6 +12,7 @@ import { UserMention } from '@/components/UserCard';
  */
 export function renderMarkdown(text: string, myUsername?: string, ctx?: MentionContext): ReactNode[] {
   const out: ReactNode[] = [];
+  const big = ONLY_CUSTOM.test(text);
   const parts = text.split(/```(?:[a-zA-Z0-9]+\n)?([\s\S]*?)```/g);
   parts.forEach((part, i) => {
     if (i % 2 === 1) {
@@ -20,16 +22,19 @@ export function renderMarkdown(text: string, myUsername?: string, ctx?: MentionC
         </pre>,
       );
     } else if (part) {
-      out.push(...inline(part, `p${i}`, myUsername, ctx));
+      out.push(...inline(part, `p${i}`, myUsername, ctx, big));
     }
   });
   return out;
 }
 
 const INLINE =
-  /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(~~[^~\n]+~~)|(\*[^*\n]+\*)|(https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"])|(@[a-z0-9_.]{2,32}(?:-[a-z0-9]+)*)|(<@&[\w-]+>)|(<#[\w-]+>)/g;
+  /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(~~[^~\n]+~~)|(\*[^*\n]+\*)|(https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"])|(@[a-z0-9_.]{2,32}(?:-[a-z0-9]+)*)|(<@&[\w-]+>)|(<#[\w-]+>)|(<:[a-z0-9_]{2,32}:[a-z0-9]{1,64}>)/g;
 
-function inline(text: string, key: string, me?: string, ctx?: MentionContext): ReactNode[] {
+/** Mensagem só com emojis personalizados (até 27): eles aparecem grandes. */
+const ONLY_CUSTOM = /^\s*(?:<:[a-z0-9_]{2,32}:[a-z0-9]{1,64}>\s*){1,27}$/;
+
+function inline(text: string, key: string, me?: string, ctx?: MentionContext, big?: boolean): ReactNode[] {
   const nodes: ReactNode[] = [];
   let last = 0;
   let n = 0;
@@ -95,6 +100,10 @@ function inline(text: string, key: string, me?: string, ctx?: MentionContext): R
         );
       }
     } else if (m[9]) nodes.push(<ChannelMention key={k} id={tok.slice(2, -1)} />);
+    else if (m[10]) {
+      const [, name, id] = tok.slice(1, -1).split(':');
+      nodes.push(<CustomEmojiImg key={k} id={id!} name={name!} size={big ? 48 : 22} className={big ? 'mr-1' : undefined} />);
+    }
     last = idx + tok.length;
   }
   if (last < text.length) nodes.push(text.slice(last));

@@ -687,6 +687,93 @@ const MIGRATIONS: &[&str] = &[
   );
   CREATE INDEX IF NOT EXISTS user_clients_seen ON user_clients(last_seen);
 "#,
+    // Conta oficial do Line: só manda avisos (ninguém entra nela nem responde).
+    r#"
+  ALTER TABLE users ADD COLUMN official INTEGER NOT NULL DEFAULT 0;
+  INSERT OR IGNORE INTO users (id, username, display_name, password_hash, avatar_color, bio, created_at, official)
+    VALUES ('line-oficial', 'line', 'Line', '!', '#7c6af2',
+            'Conta oficial do Line. Avisos sobre a sua conta e novidades chegam por aqui. Ninguém da equipe pede sua senha.',
+            '2026-12-02T00:00:00.000Z', 1);
+  INSERT OR IGNORE INTO users (id, username, display_name, password_hash, avatar_color, bio, created_at, official)
+    VALUES ('line-oficial', 'line.oficial', 'Line', '!', '#7c6af2',
+            'Conta oficial do Line. Avisos sobre a sua conta e novidades chegam por aqui. Ninguém da equipe pede sua senha.',
+            '2026-12-02T00:00:00.000Z', 1);
+"#,
+    // Enquete com prazo: depois de ends_at ninguém vota mais (NULL = sem prazo).
+    r#"
+  ALTER TABLE polls ADD COLUMN ends_at TEXT;
+"#,
+    // Canal fórum: tags que o canal oferece (JSON) e as tags escolhidas em cada post.
+    r#"
+  ALTER TABLE channels ADD COLUMN forum_tags TEXT;
+  ALTER TABLE channels ADD COLUMN tag_ids TEXT NOT NULL DEFAULT '';
+"#,
+    // "Excluir conta" com prazo: a conta fica inativa e é apagada de vez em delete_at.
+    r#"
+  ALTER TABLE users ADD COLUMN delete_at TEXT;
+"#,
+    // Mensagens agendadas (saem sozinhas na hora marcada) e lembretes de mensagens.
+    r#"
+  CREATE TABLE scheduled_messages (
+    id         TEXT PRIMARY KEY,
+    user_id    TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    content    TEXT NOT NULL,
+    send_at    TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX scheduled_messages_due ON scheduled_messages(send_at);
+  CREATE INDEX scheduled_messages_user ON scheduled_messages(user_id, send_at);
+  CREATE TABLE reminders (
+    id         TEXT PRIMARY KEY,
+    user_id    TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    remind_at  TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    fired      INTEGER NOT NULL DEFAULT 0,
+    seen       INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX reminders_due ON reminders(fired, remind_at);
+  CREATE INDEX reminders_user ON reminders(user_id);
+"#,
+    // Canal palco: canal de voz em que só quem está no palco fala; a plateia ouve e levanta a mão.
+    r#"
+  ALTER TABLE channels ADD COLUMN stage INTEGER NOT NULL DEFAULT 0;
+"#,
+    // Figurinhas de cada servidor: imagem parada ou animada e, se quiser, um áudio curto.
+    r#"
+  CREATE TABLE IF NOT EXISTS server_stickers (
+    id             TEXT PRIMARY KEY,
+    server_id      TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    user_id        TEXT REFERENCES users(id) ON DELETE SET NULL,
+    image_id       TEXT NOT NULL,
+    audio_id       TEXT,
+    audio_duration REAL NOT NULL DEFAULT 0,
+    animated       INTEGER NOT NULL DEFAULT 0,
+    name           TEXT NOT NULL,
+    emoji          TEXT NOT NULL DEFAULT '',
+    created_at     TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS server_stickers_server ON server_stickers(server_id, created_at);
+"#,
+    // Emojis personalizados por servidor (imagem e som opcional são anexos). Quem já podia
+    // Gerenciar servidor ganha Gerenciar emojis.
+    r#"
+  CREATE TABLE IF NOT EXISTS server_emojis (
+    id            TEXT PRIMARY KEY,
+    server_id     TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    user_id       TEXT REFERENCES users(id) ON DELETE SET NULL,
+    name          TEXT NOT NULL,
+    attachment_id TEXT NOT NULL,
+    animated      INTEGER NOT NULL DEFAULT 0,
+    sound_id      TEXT,
+    created_at    TEXT NOT NULL,
+    UNIQUE (server_id, name)
+  );
+  CREATE INDEX IF NOT EXISTS server_emojis_server ON server_emojis(server_id);
+  UPDATE roles SET permissions = permissions | 536870912 WHERE (permissions & 8) != 0;
+"#,
 ];
 
 pub fn open_database(file: &str) -> rusqlite::Result<Connection> {
@@ -700,6 +787,10 @@ pub fn open_database(file: &str) -> rusqlite::Result<Connection> {
     }
     conn.pragma_update(None, "foreign_keys", "ON")?;
     migrate(&conn)?;
+    // Estatísticas do servidor: tempo nos canais de voz, criado se faltar.
+    conn.execute_batch(crate::store::stats::SCHEMA)?;
+    // Boas-vindas do servidor: tabelas próprias, criadas se faltarem.
+    conn.execute_batch(crate::store::onboarding::SCHEMA)?;
     Ok(conn)
 }
 

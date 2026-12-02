@@ -57,6 +57,10 @@
         const internals = window.__TAURI_INTERNALS__;
         return internals ? internals.invoke('update_run') : Promise.reject(new Error('indisponível'));
       },
+      /** Versão cuja instalação não terminou da última vez (uma vez só), ou null. */
+      failed: () => invoke('update_failed').then((v) => v || null),
+      /** Abre a pasta do registro do app. */
+      openLogs: () => invoke('open_logs'),
     },
     /** Iniciar com o computador. get() devolve null quando não dá (versão da Store). */
     startup: {

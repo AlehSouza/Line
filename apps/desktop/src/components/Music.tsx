@@ -17,21 +17,29 @@ import { permsOf } from '@/lib/store';
 
 function useIsDj(m: LiveMusic | null | undefined) {
   const meId = useLine((s) => s.me?.id);
-  const manage = useLine((s) => (m ? hasPerm(permsOf(s, m.serverId, s.me?.id), Perm.ManageAgent) : false));
-  return !!m && (m.djId === meId || manage);
+  const manage = useLine((s) => (m?.serverId ? hasPerm(permsOf(s, m.serverId, s.me?.id), Perm.ManageAgent) : false));
+  // Chamada privada: quem está na chamada controla a música sem votação.
+  const inDmCall = useVoice((v) => !!m && !m.serverId && v.channelId === m.channelId);
+  return !!m && (m.djId === meId || manage || inDmCall);
 }
 
 function isDj(m: LiveMusic) {
   const s = useLine.getState();
+  if (!m.serverId) return m.djId === s.me?.id || useVoice.getState().channelId === m.channelId;
   return m.djId === s.me?.id || hasPerm(permsOf(s, m.serverId, s.me?.id), Perm.ManageAgent);
 }
 
+/** A música é deste lugar? Servidor: mesmo servidor. Conversa privada: a chamada desta conversa. */
+function sameScope(m: LiveMusic, serverId: string | null, channelId: string) {
+  return serverId ? m.serverId === serverId : !m.serverId && m.channelId === channelId;
+}
+
 /** `/stop` no chat: para a música do canal de voz em que estou. Devolve true se parou. */
-export function stopCommand(serverId: string) {
+export function stopCommand(serverId: string | null, channelId: string) {
   const voice = useVoice.getState().channelId;
   const m = voice ? useMusic.getState().states[voice] : undefined;
-  if (!m || m.serverId !== serverId) {
-    toast('Não tem música tocando no seu canal de voz.');
+  if (!m || !sameScope(m, serverId, channelId)) {
+    toast(serverId ? 'Não tem música tocando no seu canal de voz.' : 'Não tem música tocando nesta chamada.');
     return false;
   }
   if (!isDj(m)) {
@@ -43,11 +51,11 @@ export function stopCommand(serverId: string) {
 }
 
 /** `/pular`, `/pausar`, `/voltar` no chat: controla a música do canal de voz em que estou. */
-export function controlCommand(serverId: string, action: 'skip' | 'pause' | 'prev') {
+export function controlCommand(serverId: string | null, channelId: string, action: 'skip' | 'pause' | 'prev') {
   const voice = useVoice.getState().channelId;
   const m = voice ? useMusic.getState().states[voice] : undefined;
-  if (!m || m.serverId !== serverId) {
-    toast('Não tem música tocando no seu canal de voz.');
+  if (!m || !sameScope(m, serverId, channelId)) {
+    toast(serverId ? 'Não tem música tocando no seu canal de voz.' : 'Não tem música tocando nesta chamada.');
     return false;
   }
   musicControl({ channelId: m.channelId, action });
@@ -57,8 +65,10 @@ export function controlCommand(serverId: string, action: 'skip' | 'pause' | 'pre
 
 /** Bot de música do servidor (pode ainda não existir antes do primeiro /play). */
 export function useServerBot(serverId: string | null) {
+  // Conversa privada: o agente das chamadas privadas (conhecido depois da primeira música).
+  const dmBot = useMusic((m) => (serverId ? undefined : Object.values(m.states).find((x) => !x.serverId && x.botId)?.botId));
   return useLine((s) => {
-    if (!serverId) return undefined;
+    if (!serverId) return dmBot ? s.users[dmBot] : undefined;
     const id = Object.keys(s.members[serverId] ?? {}).find((u) => s.users[u]?.bot);
     return id ? s.users[id] : undefined;
   });
@@ -66,7 +76,7 @@ export function useServerBot(serverId: string | null) {
 
 function BotBadge({ serverId, size = 18 }: { serverId: string | null; size?: number }) {
   const bot = useServerBot(serverId);
-  const name = bot?.displayName ?? 'Música Line';
+  const name = bot?.displayName ?? (serverId ? 'Música Line' : 'Agente');
   return (
     <>
       {bot ? (
@@ -204,11 +214,14 @@ function slashOptions(text: string): SlashOption[] {
 /** Lista de comandos do bot que aparece ao digitar "/" no começo da mensagem; no `/hoje`, sugere cidades. */
 export function SlashPicker({
   serverId,
+  dm,
   text,
   onPick,
   ref,
 }: {
   serverId: string | null;
+  /** Conversa privada: só os comandos de música. */
+  dm?: boolean;
   text: string;
   onPick: (insert: string) => void;
   ref?: Ref<SlashPickerHandle>;
@@ -220,8 +233,11 @@ export function SlashPicker({
   useEffect(() => {
     listRef.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: 'nearest' });
   }, [index]);
-  const active = !!serverId && text.startsWith('/');
-  const options = useMemo(() => (active ? slashOptions(text) : []), [active, text]);
+  const active = (!!serverId || !!dm) && text.startsWith('/');
+  const options = useMemo(
+    () => (active ? slashOptions(text).filter((o) => !dm || (!o.city && o.key !== 'hoje')) : []),
+    [active, dm, text],
+  );
   const cityMode = options[0]?.city === true;
   const visible = !closed && options.length > 0;
   useEffect(() => setIndex(0), [text]);
@@ -358,7 +374,7 @@ function botOf(serverId: string) {
 // ---------- player discreto no topo da chamada ----------
 
 /** Player pequeno, centralizado no topo da tela da chamada, enquanto o bot toca no canal em que estou. */
-export function CallMusicBar({ channelId }: { channelId: string }) {
+export function CallMusicBar({ channelId, inline }: { channelId: string; inline?: boolean }) {
   const m = useMusic((s) => s.states[channelId]);
   const inCall = useVoice((v) => v.channelId === channelId);
   const meId = useLine((s) => s.me?.id);
@@ -385,8 +401,13 @@ export function CallMusicBar({ channelId }: { channelId: string }) {
   );
 
   return (
-    <div className="pointer-events-none absolute inset-x-0 top-0 flex h-full items-center justify-center max-md:hidden">
-      <div className="pointer-events-auto flex max-w-[min(30rem,45%)] items-center gap-2 rounded-full px-2 py-1">
+    <div
+      className={cx(
+        'pointer-events-none flex items-center justify-center max-md:hidden',
+        inline ? 'min-w-0 flex-1' : 'absolute inset-x-0 top-0 h-full',
+      )}
+    >
+      <div className={cx('pointer-events-auto flex items-center gap-2 rounded-full px-2 py-1', inline ? 'max-w-[30rem] min-w-0' : 'max-w-[min(30rem,45%)]')}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={thumbOf(track.videoId)} alt="" className="h-7 w-7 shrink-0 rounded-full object-cover" />
         <div className="min-w-0 flex-1">
@@ -643,7 +664,9 @@ export function MusicAnnounceCard({ data, serverId }: { data: MusicAnnounceData;
   const live = useMusic((s) => s.states[data.channelId]);
   const myChannel = useVoice((v) => v.channelId);
   const meId = useLine((s) => s.me?.id);
+  const dmCall = useLine((s) => !s.channels[data.channelId]?.serverId);
   const channelName = useLine((s) => s.channels[data.channelId]?.name ?? 'canal de voz');
+  const where = dmCall ? 'na chamada' : `em ${channelName}`;
   const addedBy = useLine((s) => displayNameIn(s, serverId ?? null, data.addedBy));
   const dj = useIsDj(live);
   const liveTrack = live?.tracks[live.index];
@@ -657,7 +680,7 @@ export function MusicAnnounceCard({ data, serverId }: { data: MusicAnnounceData;
     return (
       <button
         disabled={!dj && !listening}
-        title={!dj && !listening ? `Entre em ${channelName} para votar` : undefined}
+        title={!dj && !listening ? (dmCall ? 'Entre na chamada para controlar a música' : `Entre em ${channelName} para votar`) : undefined}
         onClick={() => live && musicControl({ channelId: live.channelId, action: k })}
         className={cx(
           'flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition disabled:opacity-50',
@@ -678,7 +701,7 @@ export function MusicAnnounceCard({ data, serverId }: { data: MusicAnnounceData;
         <img src={thumbOf(data.videoId)} alt="" className="h-[72px] w-[72px] shrink-0 rounded-lg object-cover" />
         <div className="min-w-0 flex-1">
           <p className="flex items-center gap-1 text-[11px] font-bold tracking-wide text-accent uppercase">
-            <L.Music size={11} /> {playing ? 'Tocando agora' : 'Tocou'} em {channelName}
+            <L.Music size={11} /> {playing ? 'Tocando agora' : 'Tocou'} {where}
           </p>
           <a
             href={`https://www.youtube.com/watch?v=${data.videoId}`}
@@ -706,7 +729,9 @@ export function MusicAnnounceCard({ data, serverId }: { data: MusicAnnounceData;
           <p className="mt-1.5 text-[11px] text-muted">
             {dj
               ? 'Você controla a música: os botões valem na hora.'
-              : `Votação: vale a maioria de quem está ouvindo (${live.needed} de ${live.listeners}).`}
+              : dmCall
+                ? 'Entre na chamada para controlar a música.'
+                : `Votação: vale a maioria de quem está ouvindo (${live.needed} de ${live.listeners}).`}
           </p>
         </div>
       )}
@@ -721,8 +746,8 @@ export function MusicBotInVoice({ channelId, serverId }: { channelId: string; se
   useLine((s) => s.users);
   // Clique direito: o mesmo menu de uma pessoa na voz (volume da música só para mim).
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-  if (!live || !serverId) return null;
-  const bot = botOf(serverId);
+  if (!live) return null;
+  const bot = live.serverId ? (serverId ? botOf(serverId) : undefined) : live.botId ? useLine.getState().users[live.botId] : undefined;
   if (!bot) return null;
   const track = live.tracks[live.index];
   return (

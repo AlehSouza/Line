@@ -3,12 +3,15 @@ import type {
   AuthResponse,
   Category,
   Channel,
+  ForumPost,
   CreateChannelInput,
   CreateServerInput,
   Friend,
   Member,
   Message,
   SavedMessage,
+  ScheduledMessage,
+  Reminder,
   PublicUser,
   Role,
   SelfUser,
@@ -27,6 +30,7 @@ import type {
   NotifySettings,
   ReadState,
   Sound,
+  CustomEmoji,
   ServerEvent,
   RsvpStatus,
 } from '@line/shared';
@@ -345,6 +349,8 @@ export const api = {
   deleteServer: (id: string) => request<void>('DELETE', `/servers/${enc(id)}`),
   leaveServer: (id: string) => request<void>('POST', `/servers/${enc(id)}/leave`),
   serverCard: (id: string) => request<ServerCardInfo>('GET', `/servers/${enc(id)}/card`),
+  serverStats: (id: string, days: number, tz: number) =>
+    request<import('@/components/ServerStats').ServerStatsData>('GET', `/servers/${enc(id)}/stats?days=${days}&tz=${tz}`),
   channelAudience: (id: string) => request<{ userIds: string[] | null }>('GET', `/channels/${enc(id)}/audience`),
   reorderMyServers: (serverIds: string[]) => request<void>('PUT', '/users/@me/servers/order', { serverIds }),
   joinPublic: (id: string) => request<Server>('POST', `/servers/${enc(id)}/join`),
@@ -364,6 +370,12 @@ export const api = {
     request<Member>(on ? 'PUT' : 'DELETE', `/servers/${enc(serverId)}/members/${enc(userId)}/roles/${enc(roleId)}`),
   invite: (code: string) => request<Server>('GET', `/invites/${enc(code)}`),
   acceptInvite: (code: string) => request<Server>('POST', `/invites/${enc(code)}`),
+  /** Boas-vindas do servidor: perguntas que dão cargos para quem entra. */
+  onboarding: (serverId: string) => request<import('@/components/Onboarding').OnboardingConfig>('GET', `/servers/${enc(serverId)}/onboarding`),
+  saveOnboarding: (serverId: string, cfg: { enabled: boolean; welcome: string; questions: import('@/components/Onboarding').OnboardingQuestion[] }) =>
+    request<import('@/components/Onboarding').OnboardingConfig>('PUT', `/servers/${enc(serverId)}/onboarding`, cfg),
+  answerOnboarding: (serverId: string, input: { optionIds: string[]; skip?: boolean }) =>
+    request<{ member: Member | null }>('POST', `/servers/${enc(serverId)}/onboarding/answers`, input),
 
   createChannel: (serverId: string, input: CreateChannelInput) =>
     request<Channel>('POST', `/servers/${enc(serverId)}/channels`, input),
@@ -398,10 +410,12 @@ export const api = {
   uploadAttachment,
   fetchMedia,
   threads: (channelId: string) => request<Channel[]>('GET', `/channels/${enc(channelId)}/threads`),
-  createThread: (channelId: string, name: string, messageId?: string, attachmentId?: string) =>
-    request<Channel>('POST', `/channels/${enc(channelId)}/threads`, { name, messageId, attachmentId }),
-  createPoll: (channelId: string, question: string, options: string[], multi: boolean) =>
-    request<Message>('POST', `/channels/${enc(channelId)}/polls`, { question, options, multi }),
+  createThread: (channelId: string, name: string, messageId?: string, attachmentId?: string, tagIds?: string[]) =>
+    request<Channel>('POST', `/channels/${enc(channelId)}/threads`, { name, messageId, attachmentId, ...(tagIds ? { tagIds } : {}) }),
+  forumPosts: (channelId: string) => request<ForumPost[]>('GET', `/channels/${enc(channelId)}/posts`),
+  createPoll: (channelId: string, question: string, options: string[], multi: boolean, durationSecs: number | null = null) =>
+    request<Message>('POST', `/channels/${enc(channelId)}/polls`, { question, options, multi, durationSecs }),
+  endPoll: (messageId: string) => request<Message>('POST', `/messages/${enc(messageId)}/poll/end`),
   addReaction: (messageId: string, emoji: string) =>
     request<Message>('PUT', `/messages/${enc(messageId)}/reactions/${enc(emoji)}`),
   removeReaction: (messageId: string, emoji: string) =>
@@ -422,6 +436,17 @@ export const api = {
   savedIds: () => request<string[]>('GET', '/users/@me/saved/ids'),
   saveMessage: (id: string) => request<unknown>('PUT', `/messages/${enc(id)}/save`),
   unsaveMessage: (id: string) => request<unknown>('DELETE', `/messages/${enc(id)}/save`),
+  scheduled: () => request<ScheduledMessage[]>('GET', '/users/@me/scheduled'),
+  scheduleMessage: (channelId: string, content: string, at: string) =>
+    request<ScheduledMessage>('POST', `/channels/${enc(channelId)}/scheduled`, { content, at }),
+  editScheduled: (id: string, patch: { content?: string; at?: string }) => request<ScheduledMessage>('PATCH', `/scheduled/${enc(id)}`, patch),
+  cancelScheduled: (id: string) => request<unknown>('DELETE', `/scheduled/${enc(id)}`),
+  sendScheduledNow: (id: string) => request<Message>('POST', `/scheduled/${enc(id)}/send`),
+  reminders: () => request<Reminder[]>('GET', '/users/@me/reminders'),
+  remindMe: (messageId: string, at: string) => request<Reminder>('POST', `/messages/${enc(messageId)}/reminders`, { at }),
+  snoozeReminder: (id: string, at: string) => request<Reminder>('PATCH', `/reminders/${enc(id)}`, { at }),
+  deleteReminder: (id: string) => request<unknown>('DELETE', `/reminders/${enc(id)}`),
+  remindersSeen: (ids: string[]) => request<unknown>('POST', '/users/@me/reminders/seen', { ids }),
   patchNote: (id: string) => request<PatchNoteSocial>('GET', `/patch-notes/${enc(id)}`),
   patchNoteReact: (id: string, emoji: string, on: boolean) =>
     request<PatchNoteSocial>(on ? 'PUT' : 'DELETE', `/patch-notes/${enc(id)}/reactions/${enc(emoji)}`),
@@ -433,6 +458,15 @@ export const api = {
   /** Apaga de vez um item já apagado (dono ou Gerenciar mensagens), com as conversas dele. */
   purgeMessage: (id: string) => request<void>('DELETE', `/messages/${enc(id)}/purge`),
 
+  /** Emojis personalizados de todos os meus servidores. */
+  emojis: () => request<CustomEmoji[]>('GET', '/emojis'),
+  /** Um emoji qualquer (também de servidores de que não participo), só para mostrar. */
+  emojiInfo: (id: string) => request<CustomEmoji>('GET', `/emojis/${enc(id)}`),
+  createEmoji: (serverId: string, input: { name: string; attachmentId: string; soundId?: string }) =>
+    request<CustomEmoji>('POST', `/servers/${enc(serverId)}/emojis`, input),
+  updateEmoji: (serverId: string, id: string, input: { name?: string; soundId?: string | null }) =>
+    request<CustomEmoji>('PATCH', `/servers/${enc(serverId)}/emojis/${enc(id)}`, input),
+  deleteEmoji: (serverId: string, id: string) => request<void>('DELETE', `/servers/${enc(serverId)}/emojis/${enc(id)}`),
   /** Sons do painel de efeitos sonoros de todos os meus servidores. */
   soundboard: () => request<Sound[]>('GET', '/soundboard'),
   createSound: (serverId: string, input: { attachmentId: string; name: string; emoji: string; volume: number }) =>
@@ -478,3 +512,6 @@ export type ServerCardInfo =
       onlineCount: number;
       createdAt: string;
     };
+
+/** Pedido cru à API (para módulos com rotas próprias, como as figurinhas). */
+export { request as apiRequest };

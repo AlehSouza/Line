@@ -4,6 +4,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { createPortal } from 'react-dom';
 import * as L from 'lucide-react';
 import { cx, Icons } from './ui';
+import type { CustomEmoji } from '@line/shared';
+import { emojiImageUrl, emojisByServer, emojiToken, loadCustomEmojis, useCustomEmojis } from '@/lib/customEmojis';
+import { fileUrl } from '@/lib/api';
+import { useLine } from '@/lib/store';
 
 /** [emoji, nome em PT-BR, palavras-chave, códigos (:chave: :key:...) e palavras em inglês, separados por espaço] */
 export type EmojiRow = [string, string, string, string?, string?];
@@ -120,7 +124,7 @@ const RECENT_MAX = 36;
 export function readRecent(): string[] {
   try {
     const v = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]');
-    return Array.isArray(v) ? v.filter((x) => typeof x === 'string').slice(0, RECENT_MAX) : [];
+    return Array.isArray(v) ? v.filter((x) => typeof x === 'string' && !x.startsWith('<:')).slice(0, RECENT_MAX) : [];
   } catch {
     return [];
   }
@@ -155,6 +159,7 @@ export function topEmojis(n = 3): string[] {
 
 /** Guarda o emoji no topo dos "Recentes" e conta o uso (vale para o seletor e para as reações). */
 export function pushRecentEmoji(emoji: string) {
+  if (emoji.startsWith('<:')) return;
   topCache = null;
   try {
     const list = [emoji, ...readRecent().filter((e) => e !== emoji)].slice(0, RECENT_MAX);
@@ -196,10 +201,16 @@ export function EmojiPicker({
   anchor,
   onPick,
   onClose,
+  custom,
+  serverId,
 }: {
   anchor: HTMLElement | null;
   onPick: (emoji: string, keepOpen: boolean) => void;
   onClose: () => void;
+  /** Mostra os emojis dos meus servidores: 'text' entrega `:nome:` (caixa de texto), 'token' entrega `<:nome:id>` (reações). */
+  custom?: 'text' | 'token';
+  /** Servidor atual: os emojis dele aparecem primeiro. */
+  serverId?: string | null;
 }) {
   const [groups, setGroups] = useState<EmojiGroup[] | null>(() => readCached());
   const [recent, setRecent] = useState<string[]>(() => readRecent());
@@ -208,6 +219,16 @@ export function EmojiPicker({
   const [query, setQuery] = useState('');
   const [active, setActive] = useState('recentes');
   const [hover, setHover] = useState<EmojiRow | null>(null);
+  const [hoverCustom, setHoverCustom] = useState<CustomEmoji | null>(null);
+  const customList = useCustomEmojis((s) => s.list);
+  const servers = useLine((s) => s.servers);
+  useEffect(() => {
+    if (custom) void loadCustomEmojis();
+  }, [custom]);
+  const customGroups = useMemo(
+    () => (custom ? emojisByServer(customList, serverId).filter((g) => servers[g.serverId]) : []),
+    [custom, customList, serverId, servers],
+  );
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -274,6 +295,35 @@ export function EmojiPicker({
     return out.sort((a, b) => a.score - b.score).map((x) => x.row);
   }, [query, groups]);
 
+  const customResults = useMemo(() => {
+    const words = norm(query).trim().replace(/:/g, '').split(/[\s_]+/).filter(Boolean);
+    if (!words.length || !custom) return [];
+    return customGroups.flatMap((g) => g.emojis).filter((e) => words.every((w) => e.name.includes(w)));
+  }, [query, custom, customGroups]);
+
+  function pickCustom(e: CustomEmoji, keepOpen: boolean) {
+    onPick(custom === 'token' ? emojiToken(e) : `:${e.name}:`, keepOpen);
+  }
+
+  const customGrid = (list: CustomEmoji[]) => (
+    <div className="grid grid-cols-[repeat(auto-fill,minmax(40px,1fr))]">
+      {list.map((e) => (
+        <button
+          key={e.id}
+          title={`:${e.name}:`}
+          onClick={(ev) => pickCustom(e, ev.shiftKey)}
+          onMouseEnter={() => {
+            setHover(null);
+            setHoverCustom(e);
+          }}
+          className="flex aspect-square items-center justify-center rounded-lg transition-transform hover:scale-110 hover:bg-raise"
+        >
+          <img src={emojiImageUrl(e)} alt={`:${e.name}:`} loading="lazy" draggable={false} className="h-[30px] w-[30px] object-contain" />
+        </button>
+      ))}
+    </div>
+  );
+
   const sections: { id: string; name: string; emojis: EmojiRow[] }[] = useMemo(() => {
     const list = [];
     const seen = new Set<string>();
@@ -330,7 +380,10 @@ export function EmojiPicker({
           key={e[0]}
           title={e[1]}
           onClick={(ev) => pick(e, ev.shiftKey)}
-          onMouseEnter={() => setHover(e)}
+          onMouseEnter={() => {
+            setHoverCustom(null);
+            setHover(e);
+          }}
           className="flex aspect-square items-center justify-center rounded-lg text-[26px] leading-none transition-transform hover:scale-110 hover:bg-raise"
           style={{ fontFamily: EMOJI_FONT }}
         >
@@ -343,23 +396,46 @@ export function EmojiPicker({
   let body: ReactNode;
   if (!groups) body = <p className="py-16 text-center text-sm text-muted">Carregando emojis…</p>;
   else if (results)
-    body = results.length ? (
+    body = results.length || customResults.length ? (
       <section>
         <h3 className="px-1 pt-1 pb-1.5 text-xs font-bold text-muted">Resultados</h3>
+        {!!customResults.length && customGrid(customResults)}
         {grid(results)}
       </section>
     ) : (
       <p className="py-16 text-center text-sm text-muted">Nenhum emoji encontrado para “{query.trim()}”.</p>
     );
   else
-    body = sections.map((s) => (
-      <section key={s.id} data-section={s.id} className="pb-2">
-        <h3 className="sticky top-0 z-10 bg-side/95 px-1 pt-1 pb-1.5 text-xs font-bold text-muted backdrop-blur">{s.name}</h3>
-        {grid(s.emojis)}
-      </section>
-    ));
+    body = (
+      <>
+        {sections[0]?.id === 'recentes' && (
+          <section data-section="recentes" className="pb-2">
+            <h3 className="sticky top-0 z-10 bg-side/95 px-1 pt-1 pb-1.5 text-xs font-bold text-muted backdrop-blur">Recentes</h3>
+            {grid(sections[0].emojis)}
+          </section>
+        )}
+        {customGroups.map((g) => (
+          <section key={g.serverId} data-section={`srv:${g.serverId}`} className="pb-2">
+            <h3 className="sticky top-0 z-10 truncate bg-side/95 px-1 pt-1 pb-1.5 text-xs font-bold text-muted backdrop-blur">{servers[g.serverId]?.name}</h3>
+            {customGrid(g.emojis)}
+          </section>
+        ))}
+        {sections
+          .filter((s) => s.id !== 'recentes')
+          .map((s) => (
+            <section key={s.id} data-section={s.id} className="pb-2">
+              <h3 className="sticky top-0 z-10 bg-side/95 px-1 pt-1 pb-1.5 text-xs font-bold text-muted backdrop-blur">{s.name}</h3>
+              {grid(s.emojis)}
+            </section>
+          ))}
+      </>
+    );
 
-  const tabs = [{ id: 'recentes', name: 'Recentes' }, ...(groups ?? []).map((g) => ({ id: g.id, name: g.name }))];
+  const tabs = [
+    { id: 'recentes', name: 'Recentes' },
+    ...customGroups.map((g) => ({ id: `srv:${g.serverId}`, name: servers[g.serverId]?.name ?? 'Servidor' })),
+    ...(groups ?? []).map((g) => ({ id: g.id, name: g.name })),
+  ];
 
   return createPortal(
     <div
@@ -374,6 +450,7 @@ export function EmojiPicker({
         {tabs.map((t) => {
           const I = TAB_ICONS[t.id] ?? L.Smile;
           const on = !results && active === t.id;
+          const srv = t.id.startsWith('srv:') ? servers[t.id.slice(4)] : null;
           return (
             <button
               key={t.id}
@@ -384,7 +461,17 @@ export function EmojiPicker({
                 on ? 'border-accent text-fg' : 'border-transparent text-muted hover:text-soft',
               )}
             >
-              <I size={18} strokeWidth={2} aria-hidden />
+              {srv ? (
+                srv.iconUrl ? (
+                  <img src={fileUrl(srv.iconUrl)} alt="" className="h-[18px] w-[18px] rounded-md object-cover" />
+                ) : (
+                  <span className="flex h-[18px] w-[18px] items-center justify-center rounded-md text-[9px] font-bold text-white" style={{ backgroundColor: srv.iconColor }}>
+                    {srv.name.slice(0, 2).toUpperCase()}
+                  </span>
+                )
+              ) : (
+                <I size={18} strokeWidth={2} aria-hidden />
+              )}
             </button>
           );
         })}
@@ -397,7 +484,8 @@ export function EmojiPicker({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && results?.[0]) pick(results[0], e.shiftKey);
+              if (e.key === 'Enter' && customResults[0]) pickCustom(customResults[0], e.shiftKey);
+              else if (e.key === 'Enter' && results?.[0]) pick(results[0], e.shiftKey);
             }}
             placeholder="Pesquisar emoji"
             className="min-w-0 flex-1 bg-transparent text-fg outline-none placeholder:text-muted"
@@ -435,7 +523,13 @@ export function EmojiPicker({
         {body}
       </div>
       <div className="flex h-11 shrink-0 items-center gap-2 border-t border-edge bg-rail/60 px-3 text-sm">
-        {hover ? (
+        {hoverCustom ? (
+          <>
+            <img src={emojiImageUrl(hoverCustom)} alt="" className="h-7 w-7 object-contain" />
+            <span className="truncate font-semibold text-soft">:{hoverCustom.name}:</span>
+            <span className="ml-auto shrink-0 truncate text-xs text-muted">{servers[hoverCustom.serverId]?.name}</span>
+          </>
+        ) : hover ? (
           <>
             <span className="text-2xl leading-none" style={{ fontFamily: EMOJI_FONT }}>
               {withTone(hover[0], tone)}

@@ -18,15 +18,18 @@ import { attachmentKind, AttachmentList, formatSize, GRID_MIN, isMedia, MediaGri
 import { renderMarkdown } from '@/lib/markdown';
 import { LinkPreviews } from './LinkPreview';
 import { VoiceInviteCard, voiceInviteFromContent } from './VoiceInvite';
+import { StickerButton, StickerMessage } from './Stickers';
+import { STICKER_FEATURE, stickerContent, stickerFromContent, type Sticker } from '@/lib/stickers';
 import { GameShareCard, gameFromContent } from './GameCard';
 import { BotTag, CommandNotice, commandFromContent, controlCommand, MusicAnnounceCard, musicFromContent, MusicSearching, SlashPicker, stopCommand, type SlashPickerHandle } from './Music';
 import { loadMessages, mentionsMe as messageMentionsMe, sendTyping } from '@/lib/session';
 import { MentionPicker, useMentionContext, type MentionPickerHandle } from './Mentions';
 import { actions, dmTitle, mentionsToText, withoutCardCodes, channelPermsOf, textToMentions, useCan, useLine } from '@/lib/store';
 import { joinVoice, useVoice } from '@/lib/voice';
-import { Avatar, channelIcon, cx, Icons, MessageSkeletons, Modal } from './ui';
+import { Avatar, channelIcon, cx, Icons, MessageSkeletons, Modal, OfficialTag } from './ui';
 import { RATING_DETAILS, RatingBadge, SENSITIVE_DETAILS } from './Rating';
 import { EmojiButton, EmojiSuggest } from './EmojiField';
+import { EmojiGlyph } from './CustomEmoji';
 import { VoiceStage } from './Voice';
 import { UserTagBadge } from './ServerTag';
 import { confirmDialog, showError, toast } from './Dialogs';
@@ -34,8 +37,10 @@ import { UpdateRequired } from './UpdateBanner';
 import { MobileBack, MobileMembersButton } from './Mobile';
 import { isPinned, openPinMenu, PinnedNote, PinsButton } from './Pins';
 import { toggleSaved, useIsSaved } from './Saved';
+import { ReminderIcon, ReminderSubmenu, ScheduleIcon, ScheduledBar, openScheduleFromComposer } from './Scheduled';
 import { InboxButton } from './Notifications';
 import { DmHeaderActions } from './DmSidePanel';
+import { PostTagsBar } from './Forum';
 
 const GROUP_WINDOW_MS = 7 * 60 * 1000;
 const EMPTY: Message[] = [];
@@ -48,6 +53,8 @@ export function ChatView({ channel }: { channel: Channel }) {
   const isDm = !channel.serverId && !news;
   const title = news ? 'Comentários' : isDm ? dmTitle(channel, me?.id, users) : channel.name;
   const other = isDm && channel.type === 'dm' ? channel.recipients?.find((r) => r.id !== me?.id) : undefined;
+  // Conversa com a conta oficial do Line: só avisos, ninguém responde.
+  const official = !!other && !!(users[other.id] ?? other).official;
   const ChanIcon = channelIcon(channel);
   const canPost = useLine((s) => hasPerm(channelPermsOf(s, channel.id, s.me?.id), Perm.SendMessages));
 
@@ -80,7 +87,7 @@ export function ChatView({ channel }: { channel: Channel }) {
   if (gate && (!allowed || (gate.rating === '18' && !gateOk))) return <NsfwChannelGate channel={channel} gate={gate} allowed={allowed} />;
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col" {...drop.handlers}>
+    <div className="relative flex min-h-0 flex-1 flex-col" {...(official ? {} : drop.handlers)}>
       {drop.over && <DropOverlay target={isDm ? title : `#${channel.name}`} />}
       <header className="flex h-12 shrink-0 items-center gap-2 border-b border-rail px-4 shadow-sm">
         <MobileBack />
@@ -94,6 +101,7 @@ export function ChatView({ channel }: { channel: Channel }) {
           <ChanIcon size={20} className="text-muted" />
         )}
         <h1 className="truncate font-bold">{title}</h1>
+        {official && <OfficialTag />}
         {channel.topic && (
           <>
             <span className="mx-2 h-6 w-px bg-edge max-md:hidden" />
@@ -101,7 +109,7 @@ export function ChatView({ channel }: { channel: Channel }) {
           </>
         )}
         <div className="ml-auto flex items-center gap-1">
-          {isDm ? <DmHeaderActions channel={channel} /> : !news && !channel.id.startsWith('draft:') && <PinsButton channel={channel} canPin={canPin} />}
+          {isDm ? official ? null : <DmHeaderActions channel={channel} /> : !news && !channel.id.startsWith('draft:') && <PinsButton channel={channel} canPin={canPin} />}
           {!isDm && !news && <MobileMembersButton />}
           {/* No navegador não há barra de título: a caixa de entrada fica aqui. Nos comentários das Novidades não aparece. */}
           {!news && typeof window !== 'undefined' && !window.line?.window && <InboxButton size={20} className="rounded-md p-1.5 text-soft hover:bg-hover" />}
@@ -120,7 +128,13 @@ export function ChatView({ channel }: { channel: Channel }) {
         <MessageList channel={channel} title={title} />
       )}
       {/* Canal de Notas e Atualizações sem permissão para publicar: só leitura, sem caixa de texto. */}
-      {!news && !bigCall && !(channel.base && !canPost) && (
+      {official && (
+        <p className="mx-4 mb-4 flex shrink-0 items-center gap-2 rounded-lg bg-side px-4 py-3 text-sm text-muted">
+          <Icons.ShieldCheck size={18} className="shrink-0 text-accent" />
+          Esta é a conta oficial do Line. Ela só manda avisos sobre a sua conta e ninguém responde por aqui. A equipe do Line nunca pede a sua senha.
+        </p>
+      )}
+      {!news && !bigCall && !official && !(channel.base && !canPost) && (
         <Composer ref={composer} channel={channel} placeholder={news ? 'Escreva um comentário…' : isDm ? `Conversar com ${title}` : `Conversar em #${channel.name}`} />
       )}
     </div>
@@ -210,6 +224,9 @@ export function ThreadPanel({ thread }: { thread: Channel }) {
   const drop = useFileDrop(composer);
   // Sem botão de apagar: a conversa some sozinha quando fica sem respostas.
   const back = useLine((s) => s.threadBack);
+  // Post de canal fórum: o topo mostra as tags dele.
+  const forum = useLine((s) => (thread.parentId && s.channels[thread.parentId]?.type === 'forum' ? s.channels[thread.parentId] : undefined));
+  const isPost = !!forum;
 
   useEffect(() => {
     actions.markRead(thread.id);
@@ -231,7 +248,7 @@ export function ThreadPanel({ thread }: { thread: Channel }) {
             <Icons.ChevronLeft size={20} />
           </button>
         )}
-        <h2 className="font-bold">Conversa</h2>
+        <h2 className="font-bold">{isPost ? 'Post' : 'Conversa'}</h2>
         <span className="truncate text-sm text-muted">{withoutCardCodes(mentionsToText(thread.name, thread.serverId))}</span>
         <div className="ml-auto flex gap-1">
           <button title="Fechar conversa" onClick={actions.closeThread} className="rounded-md p-1.5 text-soft hover:bg-hover hover:text-fg">
@@ -239,6 +256,7 @@ export function ThreadPanel({ thread }: { thread: Channel }) {
           </button>
         </div>
       </header>
+      {forum && <PostTagsBar post={thread} forum={forum} />}
       <MessageList
         channel={thread}
         title={thread.name}
@@ -924,6 +942,7 @@ function MessageRow({
         icon: <Icons.Pin size={15} />,
         onClick: () => openPinMenu(message, menuAt),
       },
+      !del && { label: 'Lembrar-me', icon: <ReminderIcon />, onClick: () => {}, submenu: () => <ReminderSubmenu messageId={message.id} /> },
       { label: 'Copiar link da mensagem', icon: <Icons.Link size={15} />, onClick: () => copy(messageLink(message), 'Link da mensagem copiado.') },
       'sep',
       canPurge && del && { label: 'Apagar de vez', icon: <Icons.Trash size={15} />, danger: true, onClick: () => purge() },
@@ -1071,6 +1090,7 @@ function MessageRow({
               </StyledName>
             </button>
             {message.author.bot && <BotTag user={message.author} />}
+            {message.author.official && <OfficialTag />}
             <UserTagBadge user={message.author} />
             <span className="text-xs text-muted">{formatTime(message.createdAt)}</span>
           </div>
@@ -1109,7 +1129,7 @@ function MessageRow({
               rows={Math.min(8, draft.split('\n').length)}
               className="w-full resize-none rounded-lg bg-raise py-2 pr-10 pl-3 text-[15px] outline-none"
             />
-            <EmojiButton target={editRef} size={20} className="absolute top-2 right-3" />
+            <EmojiButton target={editRef} size={20} className="absolute top-2 right-3" custom serverId={serverId} />
             </div>
             <p className="mt-1 text-xs text-muted">
               esc para{' '}
@@ -1125,7 +1145,9 @@ function MessageRow({
         ) : (
           withText &&
           message.content &&
-          (voiceInviteFromContent(message.content) ? (
+          (stickerFromContent(message.content) ? (
+            <StickerMessage stickerId={stickerFromContent(message.content)!} messageId={message.id} />
+          ) : voiceInviteFromContent(message.content) ? (
             <VoiceInviteCard invite={voiceInviteFromContent(message.content)!} />
           ) : musicFromContent(message.content) ? (
             <MusicAnnounceCard data={musicFromContent(message.content)!} serverId={serverId} />
@@ -1183,6 +1205,8 @@ function MessageRow({
       {reactAnchor && (
         <EmojiPicker
           anchor={reactAnchor}
+          custom="token"
+          serverId={useLine.getState().channels[message.channelId]?.serverId}
           onClose={() => setReactAnchor(null)}
           onPick={(emoji, keepOpen) => {
             void reactRow(emoji);
@@ -1318,6 +1342,8 @@ function ThreadStarter({ message, only, myUsername, mentionCtx }: { message: Mes
         {anchor && (
           <EmojiPicker
             anchor={anchor}
+            custom="token"
+            serverId={useLine.getState().channels[message.channelId]?.serverId}
             onClose={() => setAnchor(null)}
             onPick={(emoji, keepOpen) => {
               void toggleReaction(message, emoji);
@@ -1338,7 +1364,9 @@ function ThreadStarter({ message, only, myUsername, mentionCtx }: { message: Mes
         </p>
         {/* Agente, convite de voz, jogo e GIF aparecem com o mesmo cartão do chat, não como texto cru. */}
         {message.content &&
-          (voiceInviteFromContent(message.content) ? (
+          (stickerFromContent(message.content) ? (
+            <StickerMessage stickerId={stickerFromContent(message.content)!} messageId={message.id} />
+          ) : voiceInviteFromContent(message.content) ? (
             <VoiceInviteCard invite={voiceInviteFromContent(message.content)!} />
           ) : musicFromContent(message.content) ? (
             <MusicAnnounceCard data={musicFromContent(message.content)!} serverId={serverId} />
@@ -1378,6 +1406,8 @@ function ThreadStarter({ message, only, myUsername, mentionCtx }: { message: Mes
       {anchor && (
         <EmojiPicker
           anchor={anchor}
+          custom="token"
+          serverId={useLine.getState().channels[message.channelId]?.serverId}
           onClose={() => setAnchor(null)}
           onPick={(emoji, keepOpen) => {
             void toggleReaction(message, emoji);
@@ -1512,6 +1542,8 @@ export function ViewerReactButton({ message, attachmentId }: { message: Message;
       {anchor && (
         <EmojiPicker
           anchor={anchor}
+          custom="token"
+          serverId={useLine.getState().channels[message.channelId]?.serverId}
           onClose={() => setAnchor(null)}
           onPick={(emoji, keepOpen) => {
             void toggleReaction(message, emoji, attachmentId);
@@ -1540,7 +1572,7 @@ function ReactionsListModal({ reactions, onClose }: { reactions: NonNullable<Mes
         </button>
         {reactions.map((r) => (
           <button key={r.emoji} onClick={() => setTab(r.emoji)} className={tabCls(tab === r.emoji)}>
-            <span className="text-lg leading-none" style={{ fontFamily: EMOJI_FONT }}>{r.emoji}</span>
+            <EmojiGlyph emoji={r.emoji} size={20} className="text-lg leading-none" />
             <span className="tabular-nums">{r.userIds.length}</span>
           </button>
         ))}
@@ -1556,7 +1588,7 @@ function ReactionsListModal({ reactions, onClose }: { reactions: NonNullable<Mes
                   className="absolute -right-1 -bottom-1 flex h-5 w-5 items-center justify-center rounded-full bg-side text-[13px] leading-none ring-2 ring-side"
                   style={{ fontFamily: EMOJI_FONT }}
                 >
-                  {emoji}
+                  <EmojiGlyph emoji={emoji} size={14} />
                 </span>
               </span>
               <span className="truncate font-semibold">{id === meId ? 'Você' : (u?.displayName ?? 'Alguém')}</span>
@@ -1602,17 +1634,13 @@ function Reactions({ message, onAdd, adding, attachmentId, galleryIds }: { messa
                 mine ? 'border-accent bg-accent/20 text-fg' : 'border-transparent bg-raise text-soft hover:border-edge',
               )}
             >
-              <span className="text-base leading-none" style={{ fontFamily: EMOJI_FONT }}>
-                {r.emoji}
-              </span>
+              <EmojiGlyph emoji={r.emoji} size={18} className="text-base leading-none" />
               <span className={cx('tabular-nums', mine && 'text-accent')}>{r.userIds.length}</span>
             </button>
             <span className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-2 hidden w-max max-w-64 -translate-x-1/2 items-center gap-2 rounded-lg border border-edge bg-rail px-3 py-2 text-xs text-soft shadow-xl group-hover/react:flex">
-              <span className="text-2xl leading-none" style={{ fontFamily: EMOJI_FONT }}>
-                {r.emoji}
-              </span>
+              <EmojiGlyph emoji={r.emoji} size={28} className="text-2xl leading-none" />
               <span>
-                <strong className="text-fg">{reactorNames(r.userIds, meId)}</strong> reagiu com {r.emoji}
+                <strong className="text-fg">{reactorNames(r.userIds, meId)}</strong> reagiu com <EmojiGlyph emoji={r.emoji} size={16} />
               </span>
             </span>
           </span>
@@ -1647,36 +1675,79 @@ function Reactions({ message, onAdd, adding, attachmentId, galleryIds }: { messa
   );
 }
 
+/** Quanto falta, por extenso curto ("faltam 3 h", "faltam 12 min"). */
+function pollTimeLeft(ms: number) {
+  const min = Math.ceil(ms / 60_000);
+  if (min < 60) return min <= 1 ? 'falta menos de 1 min' : `faltam ${min} min`;
+  const h = Math.round(min / 60);
+  if (h < 48) return h === 1 ? 'falta 1 h' : `faltam ${h} h`;
+  const d = Math.round(h / 24);
+  return `faltam ${d} dias`;
+}
+
 function PollView({ message, poll }: { message: Message; poll: NonNullable<Message['poll']> }) {
   const meId = useLine((s) => s.me?.id);
   const voters = new Set(poll.options.flatMap((o) => o.voterIds));
   const total = poll.options.reduce((n, o) => n + o.voterIds.length, 0);
-  const vote = (optionId: string) => void api.votePoll(message.id, optionId).then(actions.addMessage).catch(showError);
+  const endsAt = poll.endsAt ? Date.parse(poll.endsAt) : null;
+  // Relógio da enquete: atualiza a contagem e fecha a votação quando o prazo passa, sem recarregar.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!endsAt || poll.ended) return;
+    const left = endsAt - Date.now();
+    if (left <= 0) return setNow(Date.now());
+    const t = setTimeout(() => setNow(Date.now()), Math.min(left + 50, left > 3_600_000 ? 60_000 : 1_000));
+    return () => clearTimeout(t);
+  }, [endsAt, poll.ended, now]);
+  const ended = !!poll.ended || (endsAt != null && endsAt <= now);
+  const top = Math.max(0, ...poll.options.map((o) => o.voterIds.length));
+  const mineAuthor = message.author.id === meId;
+  const vote = (optionId: string) => {
+    if (ended) return;
+    void api.votePoll(message.id, optionId).then(actions.addMessage).catch(showError);
+  };
+  const endNow = () => void api.endPoll(message.id).then(actions.addMessage).catch(showError);
   return (
     <div className="mt-1 w-full max-w-[440px] rounded-xl border border-edge bg-side/70 p-4">
       <p className="flex items-center gap-2 font-semibold">
         <Icons.Poll size={18} className="shrink-0 text-accent" />
         {poll.question}
       </p>
-      <p className="mt-0.5 mb-3 text-xs text-muted">{poll.multi ? 'Escolha uma ou mais opções' : 'Escolha uma opção'}</p>
+      <p className="mt-0.5 mb-3 text-xs text-muted">
+        {ended ? 'Votação encerrada' : poll.multi ? 'Escolha uma ou mais opções' : 'Escolha uma opção'}
+        {!ended && endsAt != null && <> · {pollTimeLeft(endsAt - now)}</>}
+      </p>
       <div className="space-y-2">
         {poll.options.map((o) => {
           const mine = !!meId && o.voterIds.includes(meId);
+          const win = ended && top > 0 && o.voterIds.length === top;
           const pct = total ? Math.round((o.voterIds.length / total) * 100) : 0;
           return (
             <button
               key={o.id}
+              disabled={ended}
               onClick={() => vote(o.id)}
               className={cx(
-                'relative w-full overflow-hidden rounded-lg border px-3 py-2 text-left text-sm transition-colors',
-                mine ? 'border-accent' : 'border-edge hover:border-accent/50',
+                'relative w-full overflow-hidden rounded-lg border px-3 py-2 text-left text-sm transition-colors disabled:cursor-default',
+                mine || win ? 'border-accent' : 'border-edge',
+                !ended && !mine && 'hover:border-accent/50',
               )}
             >
-              <span className={cx('absolute inset-y-0 left-0 transition-all', mine ? 'bg-accent/30' : 'bg-white/5')} style={{ width: `${pct}%` }} />
+              <span className={cx('absolute inset-y-0 left-0 transition-all', mine || win ? 'bg-accent/30' : 'bg-white/5')} style={{ width: `${pct}%` }} />
               <span className="relative flex items-center gap-2">
-                <span className={cx('flex h-4 w-4 shrink-0 items-center justify-center border', poll.multi ? 'rounded' : 'rounded-full', mine ? 'border-accent bg-accent text-white' : 'border-muted')}>
-                  {mine && <Icons.Check size={12} />}
-                </span>
+                {win ? (
+                  <Icons.Trophy size={16} className="shrink-0 text-accent" />
+                ) : (
+                  <span
+                    className={cx(
+                      'flex aspect-square h-4 min-h-4 w-4 min-w-4 shrink-0 items-center justify-center border p-0',
+                      poll.multi ? 'rounded' : 'rounded-full',
+                      mine ? 'border-accent bg-accent text-white' : 'border-muted',
+                    )}
+                  >
+                    {mine && <Icons.Check size={12} />}
+                  </span>
+                )}
                 <span className="flex-1">{o.text}</span>
                 <span className="text-xs text-muted">{o.voterIds.length} · {pct}%</span>
               </span>
@@ -1684,7 +1755,14 @@ function PollView({ message, poll }: { message: Message; poll: NonNullable<Messa
           );
         })}
       </div>
-      <p className="mt-3 text-xs text-muted">{voters.size === 1 ? '1 pessoa votou' : `${voters.size} pessoas votaram`}</p>
+      <div className="mt-3 flex items-center gap-2 text-xs text-muted">
+        <span className="flex-1">{voters.size === 1 ? '1 pessoa votou' : `${voters.size} pessoas votaram`}</span>
+        {!ended && mineAuthor && (
+          <button onClick={endNow} className="rounded-md px-2 py-1 font-semibold text-soft hover:bg-hover hover:text-fg">
+            Encerrar votação
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -2110,9 +2188,23 @@ export function Composer({ channel, placeholder, ref: handle, onSent }: { channe
   }
 
   /** Primeira resposta de um "Responder": cria a thread agora e manda a mensagem nela. */
+  /** Figurinha vai sozinha numa mensagem, na hora. */
+  async function sendSticker(st: Sticker) {
+    try {
+      const target = await resolveTarget();
+      actions.addMessage(await api.sendMessage(target, stickerContent(st), [], [STICKER_FEATURE]));
+      if (target !== channel.id) actions.openThread(target);
+      onSent?.(target);
+    } catch (e) {
+      showError(e);
+    } finally {
+      ref.current?.focus();
+    }
+  }
+
   async function resolveTarget() {
     if (channel.id.startsWith('draft:') && channel.parentId) {
-      const thread = await api.createThread(channel.parentId, channel.name, channel.threadMessageId ?? undefined, channel.threadAttachmentId ?? undefined);
+      const thread = await api.createThread(channel.parentId, channel.name, channel.threadMessageId ?? undefined, channel.threadAttachmentId ?? undefined, channel.tagIds);
       actions.upsertChannel(thread);
       // Conversa acabou de nascer: já começa carregada e vazia (a resposta entra logo em seguida),
       // senão o painel pisca o esqueleto de carregamento ao trocar do rascunho para ela.
@@ -2122,17 +2214,20 @@ export function Composer({ channel, placeholder, ref: handle, onSent }: { channe
     return channel.id;
   }
 
+  // O agente atende nos canais de texto dos servidores e nas conversas privadas (música na chamada).
+  const agentHere = !!channel.serverId || channel.type === 'dm' || channel.type === 'group_dm';
+
   async function send(gif?: string) {
     const content = gif ?? textToMentions(text.trim(), channel.serverId);
     if (!gif && ((!content && !ready.length) || uploading)) return;
     if (sending) return;
     // /stop: para a música do canal de voz em que estou (só quem deu o /play).
-    if (!gif && channel.serverId && /^\/stop\s*$/i.test(text.trim())) {
-      if (stopCommand(channel.serverId)) setText('');
+    if (!gif && agentHere && /^\/stop\s*$/i.test(text.trim())) {
+      if (stopCommand(channel.serverId ?? null, channel.id)) setText('');
       return;
     }
     // /play [link]: o bot de música põe o vídeo na fila (não vira mensagem).
-    const play = !gif && channel.serverId ? /^\/play(?:\s+(.+))?$/i.exec(text.trim()) : null;
+    const play = !gif && agentHere ? /^\/play(?:\s+(.+))?$/i.exec(text.trim()) : null;
     if (play) {
       if (!play[1]) return toast('Use /play [link do YouTube ou nome da música]');
       // Libera a caixa na hora; o aviso do bot fica acima dela até a música ser encontrada.
@@ -2148,11 +2243,11 @@ export function Composer({ channel, placeholder, ref: handle, onSent }: { channe
       return;
     }
     // /pular, /pausar, /voltar: controles da música (quem não é o DJ vota).
-    const ctl = !gif && channel.serverId ? /^\/(pular|skip|pausar|pause|voltar|back)\s*$/i.exec(text.trim()) : null;
+    const ctl = !gif && agentHere ? /^\/(pular|skip|pausar|pause|voltar|back)\s*$/i.exec(text.trim()) : null;
     if (ctl) {
       const k = ctl[1]!.toLowerCase();
       const action = k === 'pular' || k === 'skip' ? 'skip' : k === 'voltar' || k === 'back' ? 'prev' : 'pause';
-      if (controlCommand(channel.serverId!, action)) setText('');
+      if (controlCommand(channel.serverId ?? null, channel.id, action)) setText('');
       return;
     }
     const mass = !gif && channel.serverId ? massMention(content) : null;
@@ -2220,12 +2315,14 @@ export function Composer({ channel, placeholder, ref: handle, onSent }: { channe
     <div className="shrink-0 px-4 pb-2">
       {notice && <p className="mb-1.5 px-1 text-xs font-semibold text-sun">{notice}</p>}
       {searching > 0 && <MusicSearching serverId={channel.serverId} />}
+      <ScheduledBar channelId={channel.id} />
       <div ref={composerBox} className="relative rounded-xl bg-raise">
-        {canSend && <EmojiSuggest target={ref} anchor={composerBox} />}
+        {canSend && <EmojiSuggest target={ref} anchor={composerBox} custom serverId={channel.serverId} />}
         {canSend && (
           <SlashPicker
             ref={slash}
             serverId={channel.serverId}
+            dm={!channel.serverId && agentHere}
             text={text}
             onPick={(insert) => {
               setText(insert);
@@ -2290,6 +2387,15 @@ export function Composer({ channel, placeholder, ref: handle, onSent }: { channe
                   ? [{ icon: <Icons.Poll size={18} />, label: 'Criar enquete', run: () => actions.openModal({ kind: 'create-poll', channelId: channel.id }) }]
                   : []),
                 ...(canAttach ? [{ icon: <Icons.Mic size={18} />, label: 'Gravar mensagem de voz', run: () => setRecording(true) }] : []),
+                ...(!channel.id.startsWith('draft:') && !(channel.base === 'news' && !channel.serverId)
+                  ? [
+                      {
+                        icon: <ScheduleIcon />,
+                        label: 'Agendar mensagem',
+                        run: () => openScheduleFromComposer(channel.id, text, () => setText('')),
+                      },
+                    ]
+                  : []),
               ]}
             />
           )}
@@ -2354,6 +2460,8 @@ export function Composer({ channel, placeholder, ref: handle, onSent }: { channe
           {emojiAnchor && (
             <EmojiPicker
               anchor={emojiAnchor}
+              custom="text"
+              serverId={channel.serverId}
               onClose={() => setEmojiAnchor(null)}
               onPick={(emoji, keepOpen) => {
                 insertText(emoji);
@@ -2363,6 +2471,7 @@ export function Composer({ channel, placeholder, ref: handle, onSent }: { channe
           )}
         </span>
         )}
+        {canSend && !recording && <StickerButton serverId={channel.serverId} onSend={(st) => void sendSticker(st)} />}
         {canSend && canAttach && !recording && (
         <span ref={gifAnchor} className="relative shrink-0">
           <button

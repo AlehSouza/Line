@@ -4,6 +4,7 @@ import { useDmPrefs } from './dmPrefs';
 import { useShallow } from 'zustand/react/shallow';
 import { ALL_PERMS, hasPerm, INTERACT_PERMS, Perm, type Category, type Channel, type Friend, type Member, type Message, type NotifySettings, type Presence, type PublicUser, type Role, type SelfUser, type Server } from '@line/shared';
 import { create } from 'zustand';
+import { emojisToText, textToEmojis } from './customEmojis';
 
 export type View =
   | { kind: 'home'; dmId: string | null; page?: 'requests' | 'saved' | 'patch-notes' }
@@ -345,7 +346,9 @@ export const actions = {
         patch.messages = { ...s.messages, [message.channelId]: { ...bucket, items: [...bucket.items, message] } };
       }
       if (channel) {
-        patch.channels = { ...s.channels, [channel.id]: { ...channel, lastMessageAt: message.createdAt } };
+        // Conversa: conta a resposta nova uma vez só (a minha chega pelo envio e pelo aviso do servidor).
+        const fresh = channel.type === 'thread' && channel.messageCount != null && (channel.lastMessageAt ?? '') < message.createdAt;
+        patch.channels = { ...s.channels, [channel.id]: { ...channel, lastMessageAt: message.createdAt, ...(fresh ? { messageCount: channel.messageCount! + 1 } : {}) } };
         if (!channel.serverId && (channel.type === 'dm' || channel.type === 'group_dm')) patch.dmOrder = [channel.id, ...s.dmOrder.filter((x) => x !== channel.id)];
       }
       // Quem enviou parou de digitar.
@@ -640,9 +643,10 @@ export function topPosition(s: LineState, serverId: string, userId: string | und
 
 /** Troca `<@&id>` por `@Nome do cargo` (para notificações e para editar mensagens). */
 /** Tira os códigos dos cartões (`[[musica:…]]`, `[[voz:…]]`, `[[jogo:…]]`) e deixa só o texto legível. */
-export const withoutCardCodes = (text: string) => text.replace(/\[\[(?:musica|voz|jogo):[^\]]*\]\]\s?/g, '');
+export const withoutCardCodes = (text: string) => text.replace(/\[\[(?:figurinha|musica|voz|jogo):[^\]]*\]\]\s?/g, '');
 
 export function mentionsToText(content: string, serverId: string | null | undefined): string {
+  content = emojisToText(content);
   if (!serverId) return content;
   const s = get();
   const byUser = new Map<string, string>();
@@ -699,6 +703,7 @@ export function mentionTag(s: LineState, serverId: string | null | undefined, us
 
 /** O contrário: `@Nome do cargo` digitado vira `<@&id>` (nomes mais longos primeiro). */
 export function textToMentions(content: string, serverId: string | null | undefined): string {
+  content = textToEmojis(content, serverId);
   if (!serverId) return content;
   const s = get();
   const roles = (s.roles[serverId] ?? []).filter((r) => r.id !== serverId).map((r) => [r.name, `<@&${r.id}>`] as const);

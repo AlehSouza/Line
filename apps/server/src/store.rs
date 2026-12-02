@@ -17,10 +17,15 @@ pub mod admin;
 pub mod events;
 pub mod forward;
 pub mod notify;
+pub mod onboarding;
 pub mod profile;
 pub mod patch_notes;
 pub mod saved;
+pub mod scheduled;
 pub mod sounds;
+pub mod emojis;
+pub mod stickers;
+pub mod stats;
 pub use admin::{BAN_FOREVER, NewReport};
 pub use patch_notes::NEWS_BASE;
 
@@ -90,7 +95,12 @@ pub struct UserRow {
     /// Só vem nas consultas da própria tabela users.
     pub birth_date: Option<String>,
     pub blur_sensitive: bool,
+    /// Conta oficial do Line (só manda avisos).
+    pub official: bool,
 }
+
+/// Id fixo da conta oficial do Line (criada na migração).
+pub const OFFICIAL_ID: &str = "line-oficial";
 
 impl UserRow {
     fn from_row(r: &Row) -> rusqlite::Result<Self> {
@@ -123,11 +133,12 @@ impl UserRow {
             name_style: r.get("name_style").unwrap_or(None),
             birth_date: r.get("birth_date").unwrap_or(None),
             blur_sensitive: r.get::<_, i64>("blur_sensitive").unwrap_or(1) != 0,
+            official: r.get::<_, i64>("official").unwrap_or(0) != 0,
         })
     }
 }
 
-const USER_COLS: &str = "u.id, u.username, u.display_name, u.password_hash, u.avatar_color, u.bio, u.custom_status, u.status, u.created_at, u.avatar_id, u.banner_id, u.pronouns, u.thought, u.bot_server_id, u.tag_server_id, u.bot_name_color, u.bot_tag_color, u.bot_tag_text, u.bot_ring_color, u.bot_now_playing, u.bot_command_notes, u.bot_audio, u.name_style";
+const USER_COLS: &str = "u.id, u.username, u.display_name, u.password_hash, u.avatar_color, u.bio, u.custom_status, u.status, u.created_at, u.avatar_id, u.banner_id, u.pronouns, u.thought, u.bot_server_id, u.tag_server_id, u.bot_name_color, u.bot_tag_color, u.bot_tag_text, u.bot_ring_color, u.bot_now_playing, u.bot_command_notes, u.bot_audio, u.name_style, u.official";
 /// Canais base: (tipo, nome, descrição), na ordem em que aparecem.
 pub const BASE_CHANNELS: [(&str, &str, &str); 4] = [
     ("rules", "Regras", "As regras do servidor."),
@@ -227,6 +238,9 @@ struct ChannelRow {
     rating: Option<String>,
     look: Option<serde_json::Value>,
     user_limit: u32,
+    forum_tags: Option<String>,
+    tag_ids: String,
+    stage: bool,
 }
 
 fn channel_row(r: &Row) -> rusqlite::Result<ChannelRow> {
@@ -256,6 +270,9 @@ fn channel_row(r: &Row) -> rusqlite::Result<ChannelRow> {
             .and_then(|s| serde_json::from_str(&s).ok())
             .filter(|v: &serde_json::Value| v.is_object()),
         user_limit: r.get::<_, i64>("user_limit").unwrap_or(0).clamp(0, 99) as u32,
+        forum_tags: r.get::<_, Option<String>>("forum_tags").unwrap_or(None),
+        tag_ids: r.get::<_, String>("tag_ids").unwrap_or_default(),
+        stage: r.get::<_, i64>("stage").unwrap_or(0) != 0,
     })
 }
 
@@ -365,6 +382,12 @@ pub struct SearchFilter {
     pub channel_id: Option<String>,
     pub mentions: Option<String>,
     pub has: Option<String>,
+    /// Só mensagens a partir deste instante (mesmo formato do `created_at`).
+    pub after: Option<String>,
+    /// Só mensagens antes deste instante.
+    pub before: Option<String>,
+    /// Mais antigas primeiro.
+    pub oldest_first: bool,
     /// Canais privados que quem busca não enxerga.
     pub hidden: Vec<String>,
 }
@@ -429,7 +452,9 @@ impl Q<'_> {
 
     pub fn to_public_user(&self, row: &UserRow) -> PublicUser {
         // O agente (bot de música) fica online, a não ser que o dono escolha outro status para ele.
-        let presence = if row.bot_server_id.is_some() {
+        let presence = if row.official {
+            "online"
+        } else if row.bot_server_id.is_some() {
             match row.status.as_str() {
                 "idle" => "idle",
                 "dnd" => "dnd",
@@ -492,6 +517,7 @@ impl Q<'_> {
                 .name_style
                 .as_deref()
                 .and_then(|s| serde_json::from_str(s).ok()),
+            official: row.official,
         }
     }
 
@@ -846,6 +872,27 @@ impl Q<'_> {
         (id, joined)
     }
 
+    /// Agente das chamadas privadas (um só para todas as conversas; cria na primeira vez).
+    /// Fica marcado com `bot_server_id = 'dm'`, que não é id de nenhum servidor.
+    pub fn dm_agent(&self) -> String {
+        let existing: Option<String> = ok(self
+            .c
+            .query_row("SELECT id FROM users WHERE bot_server_id = 'dm'", [], |r| {
+                r.get(0)
+            })
+            .optional());
+        existing.unwrap_or_else(|| {
+            let id = new_id();
+            let username = format!("agente-{}", &id[id.len().saturating_sub(8)..]).to_lowercase();
+            ok(self.c.execute(
+                "INSERT INTO users (id, username, display_name, password_hash, avatar_color, bio, created_at, bot_server_id)
+                 VALUES (?, ?, 'Agente', '!', '#7c6af2', 'Toco músicas do YouTube nas chamadas privadas. Use /play [link] na conversa.', ?, 'dm')",
+                params![id, username, now_iso()],
+            ));
+            id
+        })
+    }
+
     /// Mensagem do bot de música quando a fila acaba ('' = a padrão).
     pub fn music_idle_message(&self, server_id: &str) -> String {
         ok(self
@@ -1155,6 +1202,7 @@ impl Q<'_> {
 
     pub fn delete_server(&self, id: &str) {
         ok(self.c.execute("DELETE FROM servers WHERE id = ?", [id]));
+        ok(self.c.execute("DELETE FROM voice_sessions WHERE server_id = ?", [id]));
     }
 
     // ---------- membros ----------
@@ -1192,6 +1240,9 @@ impl Q<'_> {
             "INSERT OR IGNORE INTO members (server_id, user_id, joined_at) VALUES (?, ?, ?)",
             params![server_id, user_id, now_iso()],
         ));
+        if self.c.changes() > 0 {
+            self.log_activity("member_join", user_id, Some(server_id));
+        }
         self.member(server_id, user_id).unwrap()
     }
 
@@ -1200,6 +1251,9 @@ impl Q<'_> {
             "DELETE FROM members WHERE server_id = ? AND user_id = ?",
             [server_id, user_id],
         ));
+        if self.c.changes() > 0 {
+            self.log_activity("member_leave", user_id, Some(server_id));
+        }
     }
 
     pub fn member(&self, server_id: &str, user_id: &str) -> Option<Member> {
@@ -1496,6 +1550,14 @@ impl Q<'_> {
         ));
     }
 
+    /// Liga ou desliga o modo palco do canal de voz.
+    pub fn set_channel_stage(&self, channel_id: &str, on: bool) {
+        ok(self.c.execute(
+            "UPDATE channels SET stage = ? WHERE id = ?",
+            params![on as i64, channel_id],
+        ));
+    }
+
     pub fn set_channel_nsfw(&self, channel_id: &str, on: bool) {
         ok(self.c.execute(
             "UPDATE channels SET nsfw = ? WHERE id = ?",
@@ -1542,7 +1604,20 @@ impl Q<'_> {
         });
         let (member_ids, role_ids) = private.unzip();
         let (interact_member_ids, interact_role_ids) = interact.unzip();
+        let forum_tags = (row.kind == "forum").then(|| {
+            row.forum_tags
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Vec<ForumTag>>(s).ok())
+                .unwrap_or_default()
+        });
+        let tag_ids: Vec<String> = if is_thread {
+            row.tag_ids.split(',').filter(|t| !t.is_empty()).map(String::from).collect()
+        } else {
+            Vec::new()
+        };
         Channel {
+            forum_tags,
+            tag_ids,
             member_ids,
             role_ids,
             interact_restricted: row.interact_restricted,
@@ -1550,6 +1625,7 @@ impl Q<'_> {
             rating: row.rating,
             look: row.look,
             user_limit: row.user_limit,
+            stage: row.stage && row.kind == "voice",
             base: row.base,
             interact_member_ids,
             interact_role_ids,
@@ -1747,6 +1823,14 @@ impl Q<'_> {
             };
         }
         let Some((Some(server_id), root, is_private, restricted, base)) = row else {
+            // Na conversa com a conta oficial só dá para ler (e reagir).
+            if user_id != OFFICIAL_ID && crate::official::is_official_dm(self, channel_id) {
+                return perms::ALL
+                    & !(perms::SEND_MESSAGES
+                        | perms::ATTACH_FILES
+                        | perms::CREATE_POLLS
+                        | perms::CONNECT);
+            }
             return perms::ALL;
         };
         let mut p = self.permissions(&server_id, user_id);
@@ -2302,6 +2386,7 @@ impl Q<'_> {
                         tag: None,
                         bot_style: None,
                         name_style: None,
+                        official: false,
                     },
                     content: r.get("content")?,
                     created_at: r.get("m_created_at")?,
@@ -2504,8 +2589,17 @@ impl Q<'_> {
             ),
             _ => {}
         }
+        if let Some(a) = &f.after {
+            sql.push_str(" AND m.created_at >= ?");
+            args.push(a.clone());
+        }
+        if let Some(b) = &f.before {
+            sql.push_str(" AND m.created_at < ?");
+            args.push(b.clone());
+        }
         sql.push_str(&format!(
-            " ORDER BY m.id DESC LIMIT 25 OFFSET {}",
+            " ORDER BY m.id {} LIMIT 25 OFFSET {}",
+            if f.oldest_first { "ASC" } else { "DESC" },
             offset.max(0)
         ));
         self.message_rows(&sql, rusqlite::params_from_iter(args))
@@ -2714,6 +2808,10 @@ impl Q<'_> {
              AND id NOT IN (SELECT banner_id FROM servers WHERE banner_id IS NOT NULL)
              AND id NOT IN (SELECT attachment_id FROM report_attachments)
              AND id NOT IN (SELECT attachment_id FROM soundboard_sounds)
+             AND id NOT IN (SELECT attachment_id FROM server_emojis)
+             AND id NOT IN (SELECT sound_id FROM server_emojis WHERE sound_id IS NOT NULL)
+             AND id NOT IN (SELECT image_id FROM server_stickers)
+             AND id NOT IN (SELECT audio_id FROM server_stickers WHERE audio_id IS NOT NULL)
              AND NOT EXISTS (SELECT 1 FROM members mb WHERE json_valid(mb.server_profile)
                  AND (json_extract(mb.server_profile, '$.avatarId') = attachments.id
                    OR json_extract(mb.server_profile, '$.bannerId') = attachments.id))
@@ -2786,10 +2884,22 @@ impl Q<'_> {
 
     // ---------- enquetes ----------
 
-    pub fn create_poll(&self, message_id: &str, question: &str, options: &[String], multi: bool) {
+    pub fn create_poll(
+        &self,
+        message_id: &str,
+        question: &str,
+        options: &[String],
+        multi: bool,
+        duration_secs: Option<i64>,
+    ) {
+        let ends_at = duration_secs.filter(|d| *d > 0).map(|d| {
+            (chrono::Utc::now() + chrono::Duration::seconds(d))
+                .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+                .to_string()
+        });
         ok(self.c.execute(
-            "INSERT INTO polls (message_id, question, multi) VALUES (?, ?, ?)",
-            params![message_id, question, multi as i64],
+            "INSERT INTO polls (message_id, question, multi, ends_at) VALUES (?, ?, ?, ?)",
+            params![message_id, question, multi as i64, ends_at],
         ));
         for (i, text) in options.iter().enumerate() {
             ok(self.c.execute(
@@ -2800,12 +2910,12 @@ impl Q<'_> {
     }
 
     fn poll_of(&self, message_id: &str) -> Option<Poll> {
-        let (question, multi): (String, i64) = ok(self
+        let (question, multi, ends_at): (String, i64, Option<String>) = ok(self
             .c
             .query_row(
-                "SELECT question, multi FROM polls WHERE message_id = ?",
+                "SELECT question, multi, ends_at FROM polls WHERE message_id = ?",
                 [message_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional())?;
         let opts: Vec<(String, String)> = ok(self
@@ -2831,25 +2941,41 @@ impl Q<'_> {
                 }
             })
             .collect();
+        let ended = ends_at.as_deref().is_some_and(|e| e <= now_iso().as_str());
         Some(Poll {
             question,
             multi: multi != 0,
             options,
+            ends_at,
+            ended,
         })
+    }
+
+    /// Encerra a votação agora (se ainda estava aberta).
+    pub fn end_poll(&self, message_id: &str) {
+        let now = now_iso();
+        ok(self.c.execute(
+            "UPDATE polls SET ends_at = ? WHERE message_id = ? AND (ends_at IS NULL OR ends_at > ?)",
+            params![now, message_id, now],
+        ));
     }
 
     /// Marca ou desmarca o voto. Em enquete de escolha única, trocar de opção tira o voto anterior.
     /// Devolve false se a opção não for dessa enquete.
     pub fn toggle_vote(&self, message_id: &str, option_id: &str, user_id: &str) -> bool {
-        let multi: Option<i64> = ok(self
+        let row: Option<(i64, Option<String>)> = ok(self
             .c
             .query_row(
-                "SELECT p.multi FROM poll_options o JOIN polls p ON p.message_id = o.message_id WHERE o.id = ? AND o.message_id = ?",
+                "SELECT p.multi, p.ends_at FROM poll_options o JOIN polls p ON p.message_id = o.message_id WHERE o.id = ? AND o.message_id = ?",
                 [option_id, message_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional());
-        let Some(multi) = multi else { return false };
+        let Some((multi, ends_at)) = row else { return false };
+        // Prazo vencido: o voto não vale mais.
+        if ends_at.is_some_and(|e| e.as_str() <= now_iso().as_str()) {
+            return false;
+        }
         let removed = ok(self.c.execute(
             "DELETE FROM poll_votes WHERE option_id = ? AND user_id = ?",
             [option_id, user_id],
@@ -3011,6 +3137,56 @@ impl Q<'_> {
             "SELECT * FROM channels WHERE parent_id = ? ORDER BY id",
             [parent_id],
         )
+    }
+
+    /// Tags que o canal fórum oferece (a lista inteira de uma vez).
+    pub fn set_forum_tags(&self, channel_id: &str, tags: &[ForumTag]) {
+        ok(self.c.execute(
+            "UPDATE channels SET forum_tags = ? WHERE id = ?",
+            params![serde_json::to_string(tags).unwrap_or_default(), channel_id],
+        ));
+    }
+
+    /// Tags escolhidas num post do fórum.
+    pub fn set_post_tags(&self, channel_id: &str, tag_ids: &[String]) {
+        ok(self.c.execute(
+            "UPDATE channels SET tag_ids = ? WHERE id = ?",
+            params![tag_ids.join(","), channel_id],
+        ));
+    }
+
+    /// Primeira mensagem do post (o texto dele) e a primeira imagem das mensagens iniciais
+    /// (com vários anexos o texto vai sozinho e cada imagem numa mensagem), para o cartão do fórum.
+    pub fn post_starter(&self, post_id: &str) -> (Option<Message>, Option<Attachment>) {
+        let ids: Vec<String> = ok(self
+            .c
+            .prepare_cached("SELECT id FROM messages WHERE channel_id = ? ORDER BY created_at, id LIMIT 11")
+            .and_then(|mut st| {
+                st.query_map([post_id], |r| r.get(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()
+            }));
+        let mut first: Option<Message> = None;
+        let mut media: Option<Attachment> = None;
+        for id in ids {
+            let Some(m) = self.message(&id) else { continue };
+            if first.is_some() && m.author.id != first.as_ref().unwrap().author.id {
+                break;
+            }
+            if media.is_none() {
+                media = m
+                    .attachments
+                    .iter()
+                    .find(|a| a.content_type.starts_with("image/") && !a.spoiler && !a.nsfw)
+                    .cloned();
+            }
+            if first.is_none() {
+                first = Some(m);
+            }
+            if media.is_some() {
+                break;
+            }
+        }
+        (first, media)
     }
 
     pub fn create_thread(

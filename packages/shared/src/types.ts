@@ -3,7 +3,14 @@ export type UserStatus = 'online' | 'idle' | 'dnd' | 'invisible';
 /** Presença que os outros enxergam. */
 export type Presence = 'online' | 'idle' | 'dnd' | 'offline';
 
-export type ChannelType = 'text' | 'voice' | 'dm' | 'group_dm' | 'thread';
+export type ChannelType = 'text' | 'voice' | 'forum' | 'dm' | 'group_dm' | 'thread';
+
+/** Tag que os posts de um canal fórum podem usar. */
+export interface ForumTag {
+  id: string;
+  name: string;
+  emoji?: string | null;
+}
 
 /** Como a música do agente entra e sai. Campo ausente = padrão (tudo ligado, transição de 6 s). */
 export interface BotAudio {
@@ -37,6 +44,8 @@ export interface PublicUser {
   botStyle?: { nameColor: string | null; tagColor: string | null; tagText: 'BOT' | 'B'; ringColor?: string | null; nowPlaying?: string | null; commandNotes?: Record<string, string>; audio?: Partial<BotAudio> };
   /** Estilo do nome exibido (fonte, efeito e cores). */
   nameStyle?: NameStyle | null;
+  /** Conta oficial do Line: só manda avisos, com selo, e ninguém responde. */
+  official?: boolean;
 }
 
 export type NameFont =
@@ -172,6 +181,10 @@ export interface MusicState {
   textChannelId: string;
   /** Quem deu o primeiro /play: controla tudo sem votação. */
   djId: string;
+  /** Usuário do agente que toca aqui. */
+  botId?: string;
+  /** Perfil do agente, só na chamada privada (lá ele não é membro de servidor). */
+  bot?: PublicUser;
   tracks: MusicTrack[];
   index: number;
   paused: boolean;
@@ -291,6 +304,8 @@ export interface Channel {
   look?: ChannelLook | null;
   /** Só canal de voz: máximo de pessoas conectadas; ausente ou 0 = sem limite. */
   userLimit?: number;
+  /** Só canal de voz: canal palco (só quem está no palco fala; a plateia ouve e levanta a mão). */
+  stage?: boolean;
   /** Só para dm / group_dm. */
   recipients?: PublicUser[];
   /** Dono da DM em grupo ou quem criou a thread. */
@@ -304,6 +319,17 @@ export interface Channel {
   threadAttachmentId?: string | null;
   /** Só para threads. */
   messageCount?: number;
+  /** Só canal fórum: as tags que os posts podem usar. */
+  forumTags?: ForumTag[];
+  /** Só post de fórum: as tags escolhidas. */
+  tagIds?: string[];
+}
+
+/** Post do fórum na lista: a conversa, a primeira mensagem e a primeira imagem dela. */
+export interface ForumPost {
+  post: Channel;
+  starter: Message | null;
+  media: Attachment | null;
 }
 
 export interface Attachment {
@@ -407,6 +433,31 @@ export interface SavedMessage {
   serverName: string | null;
 }
 
+/** Mensagem escrita agora que sai sozinha na hora marcada (só quem agendou vê). */
+export interface ScheduledMessage {
+  id: string;
+  userId: string;
+  channelId: string;
+  content: string;
+  sendAt: string;
+  createdAt: string;
+}
+
+/** "Me lembre dessa mensagem": avisa na hora marcada (fired) até a pessoa concluir. */
+export interface Reminder {
+  id: string;
+  messageId: string;
+  channelId: string;
+  remindAt: string;
+  createdAt: string;
+  fired: boolean;
+  seen: boolean;
+  message: Message | null;
+  channelName: string | null;
+  serverId: string | null;
+  serverName: string | null;
+}
+
 export interface Reaction {
   emoji: string;
   /** Quem reagiu, na ordem em que reagiu. */
@@ -455,6 +506,10 @@ export interface VoiceState {
   serverMuted?: boolean;
   serverDeafened?: boolean;
   joinedAt: string;
+  /** Canal palco: está no palco (fala). Fora dele fica na plateia, só ouvindo. */
+  onStage?: boolean;
+  /** Canal palco: quando levantou a mão (null = mão abaixada). */
+  handRaisedAt?: string | null;
 }
 
 /** Jogo que está sendo transmitido (nome e ícone em data URL), quando a fonte é a janela de um jogo. */
@@ -508,10 +563,29 @@ export interface PollOption {
   voterIds: string[];
 }
 
+/** Enquete rápida da chamada (fica só enquanto a chamada existe). */
+export interface QuickPoll {
+  id: string;
+  channelId: string;
+  createdBy: string;
+  question: string;
+  options: string[];
+  /** Quem votou em qual opção (índice). */
+  votes: Record<string, number>;
+  durationSecs: number;
+  /** Quanto faltava quando o servidor mandou (o app conta pelo próprio relógio). */
+  remainingMs: number;
+  ended: boolean;
+}
+
 export interface Poll {
   question: string;
   multi: boolean;
   options: PollOption[];
+  /** Até quando dá para votar (sem prazo = null; enquetes antigas não têm o campo). */
+  endsAt?: string | null;
+  /** O prazo já tinha passado quando o servidor mandou. */
+  ended?: boolean;
 }
 
 // ---------- notificações (igual ao Discord) ----------
@@ -588,4 +662,18 @@ export interface Sound {
   userId: string | null;
   user: PublicUser | null;
   createdAt: string;
+}
+
+/** Emoji personalizado de um servidor (`<:nome:id>` nas mensagens e reações). */
+export interface CustomEmoji {
+  id: string;
+  serverId: string;
+  name: string;
+  url: string;
+  animated: boolean;
+  /** Som curto que toca quando alguém clica no emoji. */
+  soundUrl: string | null;
+  userId?: string | null;
+  user?: PublicUser | null;
+  createdAt?: string;
 }

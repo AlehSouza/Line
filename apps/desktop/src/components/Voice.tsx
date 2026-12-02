@@ -51,13 +51,17 @@ import {
   useVoice,
   declineCall,
   useCalling,
+  inviteToStage,
+  removeFromStage,
+  setHandRaised,
 } from '@/lib/voice';
 import { Avatar, Button, cx, Icons, Modal, Select, Slider, useAvatarTint } from './ui';
 import { InviteToVoiceItem, VoiceStatusLine } from './VoiceInvite';
-import { Item as MenuItem, Sep as MenuSep, VoiceUserMenu, CallViewMenu } from './VoiceUserMenu';
+import { Item as MenuItem, Sep as MenuSep, VoiceUserMenu, CallViewMenu, useCanModerateVoice } from './VoiceUserMenu';
 import { DeviceMenu } from './UserPanel';
 import { Meter, useMicLoopback } from './VoiceSettings';
 import { SoundboardButton } from './Soundboard';
+import { QuickPollButton, QuickPollCard } from './QuickPoll';
 import { useSounds } from '@/lib/sounds';
 import { EMOJI_FONT } from './EmojiPicker';
 import { api, fileUrl } from '@/lib/api';
@@ -278,9 +282,13 @@ function useTiles(channelId: string) {
   const showUnwatched = useVoice((v) => v.showUnwatched);
   const calling = useCalling();
   const recipients = useLine((s) => s.channels[channelId]?.recipients);
+  // Canal palco: só quem está no palco vira quadro; a plateia fica numa faixa embaixo.
+  const stage = useLine((s) => !!s.channels[channelId]?.stage);
 
   return useMemo(() => {
-    const list = participants(states, channelId);
+    const everyone = participants(states, channelId);
+    const list = stage ? everyone.filter((p) => p.onStage) : everyone;
+    const audience = stage ? everyone.filter((p) => !p.onStage) : [];
     const tiles: Tile[] = [];
     for (const p of list) {
       const isMe = p.userId === meId;
@@ -315,8 +323,8 @@ function useTiles(channelId: string) {
         };
         tiles.push({ key: `calling:${u.id}`, kind: 'person', state, user: users[u.id] ?? u, stream: null, isMe: false, pending: true });
       }
-    return { tiles, count: list.length };
-  }, [states, streams, camera, screen, users, meId, channelId, hiddenVideo, watching, showNoVideo, showMyCamera, showMyScreen, showUnwatched, calling, recipients]);
+    return { tiles, count: list.length, audience };
+  }, [states, streams, camera, screen, users, meId, channelId, hiddenVideo, watching, showNoVideo, showMyCamera, showMyScreen, showUnwatched, calling, recipients, stage]);
 }
 
 /** Menu de 3 pontinhos no canto da tela que eu assisto: parar de assistir, silenciar e volume. Só mudam para mim. */
@@ -967,7 +975,10 @@ export function VoiceStage({
   const inCall = useVoice((v) => v.channelId === channel.id);
   const connecting = useVoice((v) => v.connecting && v.channelId === channel.id);
   const error = useVoice((v) => v.error);
-  const { tiles, count } = useTiles(channel.id);
+  const { tiles, count, audience } = useTiles(channel.id);
+  const stage = !!channel.stage;
+  const canModerate = useCanModerateVoice(channel.serverId);
+  const ChanIcon = stage ? Icons.Stage : Icons.Speaker;
   const [focus, setFocus] = useState<string | null>(null);
   const [emptyMenu, setEmptyMenu] = useState<{ x: number; y: number } | null>(null);
   const meId = useLine((s) => s.me?.id);
@@ -1017,7 +1028,7 @@ export function VoiceStage({
         {!compact && (
           <header className="relative flex h-12 shrink-0 items-center gap-2 px-4">
             <MobileBack />
-            <Icons.Speaker size={20} className="text-soft" />
+            <ChanIcon size={20} className="text-soft" />
             <h1 className="font-bold">{title}</h1>
             {channel.topic && (
               <>
@@ -1035,8 +1046,15 @@ export function VoiceStage({
             onClick={() => joinVoice(channel.id)}
             className="mt-4 rounded-full bg-white px-6 py-2.5 text-sm font-semibold text-[#141418] shadow-lg transition hover:scale-[1.03] hover:bg-white/90 disabled:opacity-60"
           >
-            {connecting ? 'Conectando…' : 'Entrar na chamada de voz'}
+            {connecting ? 'Conectando…' : stage ? (canModerate ? 'Entrar no palco' : 'Entrar na plateia') : 'Entrar na chamada de voz'}
           </button>
+          {stage && !connecting && (
+            <p className="max-w-sm text-sm text-soft">
+              {canModerate
+                ? 'Você modera este palco: entra falando e pode chamar quem levantar a mão.'
+                : 'Você entra ouvindo. Para falar, levante a mão e espere um moderador te chamar.'}
+            </p>
+          )}
           {error && (
             <p className="mt-3 flex items-center gap-2 rounded-lg bg-danger/15 px-3 py-1.5 text-sm text-danger">
               {error}
@@ -1053,6 +1071,7 @@ export function VoiceStage({
   return (
     <div className={cx('relative flex flex-col bg-rail', compact && !expanded ? 'h-[45%] min-h-64 border-b border-edge' : 'min-h-0 flex-1')}>
       <ChannelBackdrop look={channel.look} />
+      <QuickPollCard channelId={channel.id} serverId={channel.serverId ?? null} compact={compact} />
       {fullTile && (
         <StreamFullscreen
           key={fullTile.key}
@@ -1064,7 +1083,7 @@ export function VoiceStage({
       {!compact && (
         <header className="relative flex h-12 shrink-0 items-center gap-2 px-4">
           <MobileBack />
-          <Icons.Speaker size={20} className="text-muted" />
+          <ChanIcon size={20} className="text-muted" />
           <h1 className="font-bold">{title}</h1>
           {channel.topic && (
             <>
@@ -1081,6 +1100,7 @@ export function VoiceStage({
           <div className="max-w-[min(420px,60%)] min-w-0">
             <VoiceStatusLine channelId={channel.id} />
           </div>
+          <CallMusicBar channelId={channel.id} inline />
           {onToggleExpand && (
             <button
               title={expanded ? 'Recolher chamada' : 'Expandir chamada'}
@@ -1111,6 +1131,16 @@ export function VoiceStage({
             <h2 className="text-2xl font-bold">{title}</h2>
             <p className="text-muted">Ninguém por aqui ainda. Entre e chame a galera.</p>
           </div>
+        ) : stage && tiles.length === 0 ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
+            <div className="flex aspect-square h-20 min-h-20 w-20 min-w-20 shrink-0 items-center justify-center rounded-full bg-raise p-0 text-accent">
+              <Icons.Stage size={40} />
+            </div>
+            <h2 className="text-xl font-bold">Ninguém no palco agora</h2>
+            <p className="max-w-sm text-sm text-muted">
+              {canModerate ? 'Suba ao palco ou chame alguém da plateia para falar.' : 'Levante a mão para pedir para falar.'}
+            </p>
+          </div>
         ) : focused ? (
           <>
             {/* Tela em destaque: espaço acima para o ícone de quem está assistindo. */}
@@ -1128,6 +1158,8 @@ export function VoiceStage({
         ) : (
           <TileGrid tiles={others} onFocus={setFocus} onFullscreen={setFull} />
         )}
+
+        {stage && inCall && <StageAudience channelId={channel.id} serverId={channel.serverId} audience={audience} canModerate={canModerate} />}
 
         {error && (
           <p className="mx-auto flex items-center gap-2 rounded-lg bg-danger/15 px-3 py-1.5 text-sm text-danger">
@@ -1153,6 +1185,91 @@ export function VoiceStage({
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Canal palco: a plateia, embaixo do palco. Mãos levantadas vêm primeiro; quem modera chama para o palco. */
+function StageAudience({
+  channelId,
+  serverId,
+  audience,
+  canModerate,
+}: {
+  channelId: string;
+  serverId: string | null;
+  audience: VoiceState[];
+  canModerate: boolean;
+}) {
+  const users = useLine((s) => s.users);
+  const serverMembers = useLine((s) => (serverId ? s.members[serverId] : undefined));
+  const meId = useLine((s) => s.me?.id);
+  const [menu, setMenu] = useState<{ userId: string; x: number; y: number } | null>(null);
+  if (!audience.length) return null;
+  const raised = audience.filter((p) => p.handRaisedAt).sort((a, b) => (a.handRaisedAt ?? '').localeCompare(b.handRaisedAt ?? ''));
+  const list = [...raised, ...audience.filter((p) => !p.handRaisedAt)];
+  return (
+    <div className="relative shrink-0 rounded-xl border border-edge bg-side/85 p-3 shadow-lg">
+      <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-semibold text-muted">
+        <span className="uppercase tracking-wide">Plateia · {audience.length}</span>
+        {raised.length > 0 && (
+          <span className="flex items-center gap-1 text-accent">
+            <Icons.Hand size={13} />
+            {raised.length === 1 ? '1 pedido para falar' : `${raised.length} pedidos para falar`}
+          </span>
+        )}
+      </div>
+      <div className="flex max-h-36 flex-wrap gap-2 overflow-y-auto">
+        {list.map((p) => {
+          const u = users[p.userId];
+          const name = displayNameIn(useLine.getState(), p.serverId, p.userId);
+          return (
+            <div
+              key={p.userId}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setMenu({ userId: p.userId, x: e.clientX, y: e.clientY });
+              }}
+              className={cx('group flex items-center gap-2 rounded-lg py-1 pr-1.5 pl-1', p.handRaisedAt ? 'bg-accent/15' : 'bg-raise/70')}
+            >
+              <button
+                onClick={(e) => actions.openModal({ kind: 'user', userId: p.userId, at: { x: e.clientX, y: e.clientY } })}
+                className="flex min-w-0 items-center gap-2"
+              >
+                <span className="relative flex h-7 w-7 shrink-0 items-center justify-center">
+                  <Avatar name={u?.displayName ?? '?'} color={u?.avatarColor ?? '#3a3a42'} src={serverMembers?.[p.userId]?.profile?.avatarUrl || u?.avatarUrl} size={28} />
+                  {p.handRaisedAt && (
+                    <span
+                      title="Levantou a mão"
+                      className="absolute -right-1 -bottom-1 flex aspect-square h-4 min-h-4 w-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-accent p-0 text-white ring-2 ring-side"
+                    >
+                      <Icons.Hand size={9} />
+                    </span>
+                  )}
+                </span>
+                <StyledName user={u} className="max-w-32 truncate text-sm">
+                  {name}
+                </StyledName>
+              </button>
+              {canModerate && p.userId !== meId && (
+                <button
+                  title={p.handRaisedAt ? 'Aceitar o pedido e subir ao palco' : 'Convidar para o palco'}
+                  onClick={() => inviteToStage(p.userId)}
+                  className={cx(
+                    'flex h-6 items-center gap-1 rounded-md px-1.5 text-xs font-semibold text-accent hover:bg-hover',
+                    !p.handRaisedAt && 'opacity-0 group-hover:opacity-100 max-md:opacity-100',
+                  )}
+                >
+                  <Icons.Stage size={13} />
+                  {p.handRaisedAt ? 'Aceitar' : 'Convidar'}
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {menu && <VoiceUserMenu {...menu} channelId={channelId} onClose={() => setMenu(null)} />}
     </div>
   );
 }
@@ -1416,6 +1533,14 @@ function FloatingCorner({ children, onClick, title }: { children: ReactNode; onC
 // ---------- controles ----------
 
 export function VoiceControls({ large }: { large?: boolean }) {
+  // Canal palco: na plateia, levantar a mão no lugar de câmera e tela; no palco, botão para descer.
+  const meId = useLine((s) => s.me?.id);
+  const here = useVoice((v) => v.channelId);
+  const stageChannel = useLine((s) => (here ? s.channels[here] : undefined));
+  const stage = !!stageChannel?.stage;
+  const onStage = useVoice((v) => !!meId && !!v.states[meId]?.onStage);
+  const handRaised = useVoice((v) => !!meId && !!v.states[meId]?.handRaisedAt);
+  const canModerateStage = useCanModerateVoice(stageChannel?.serverId);
   const muted = useVoice((v) => v.muted);
   const deafened = useVoice((v) => v.deafened);
   const camera = useVoice((v) => !!v.camera);
@@ -1451,6 +1576,9 @@ export function VoiceControls({ large }: { large?: boolean }) {
         open && 'bg-hover',
       );
     const toggleMenu = (k: 'input' | 'output' | 'camera') => setDevMenu((m) => (m === k ? null : k));
+    // Botão com texto (canal palco: levantar a mão, subir ao palco).
+    const wide = (on: boolean) =>
+      cx('flex h-11 items-center justify-center gap-2 rounded-lg px-3 transition-colors max-md:h-10', on ? 'bg-fg text-rail' : 'text-fg hover:bg-hover');
     return (
       <div className="flex items-center gap-3 max-md:gap-2">
         <div className={group}>
@@ -1469,6 +1597,27 @@ export function VoiceControls({ large }: { large?: boolean }) {
           </button>
           {devMenu && devMenu !== 'camera' && <DeviceMenu kind={devMenu} onClose={() => setDevMenu(null)} className="left-0 w-64" />}
         </div>
+        {stage && !onStage ? (
+          <div className={group}>
+            <button
+              title={handRaised ? 'Abaixar a mão' : 'Levantar a mão para pedir para falar'}
+              onClick={() => setHandRaised(!handRaised)}
+              className={wide(handRaised)}
+            >
+              <Icons.Hand size={size} />
+              <span className="text-sm font-semibold max-md:hidden">{handRaised ? 'Abaixar a mão' : 'Levantar a mão'}</span>
+            </button>
+            {canModerateStage && (
+              <>
+                <span className="mx-1 h-6 w-px bg-edge max-md:mx-0.5" />
+                <button title="Subir ao palco" onClick={() => inviteToStage()} className={wide(false)}>
+                  <Icons.Stage size={size} />
+                  <span className="text-sm font-semibold max-md:hidden">Subir ao palco</span>
+                </button>
+              </>
+            )}
+          </div>
+        ) : (
         <div className={group}>
           <button title={camera ? 'Desligar câmera' : 'Ligar câmera'} onClick={camClick} className={key(camera ? 'on' : 'off')}>
             {camera ? <Icons.Video size={size} /> : <Icons.VideoOff size={size} />}
@@ -1492,6 +1641,15 @@ export function VoiceControls({ large }: { large?: boolean }) {
           </button>
           <span className="mx-1 h-6 w-px bg-edge max-md:mx-0.5" />
           <SoundboardButton className={key('off')} size={size} />
+          <QuickPollButton className={key('off')} size={size} />
+          {stage && (
+            <>
+              <span className="mx-1 h-6 w-px bg-edge max-md:mx-0.5" />
+              <button title="Descer do palco (voltar para a plateia)" onClick={() => removeFromStage()} className={key('off')}>
+                <Icons.Stage size={size} />
+              </button>
+            </>
+          )}
           {devMenu === 'camera' && (
             <CameraMenu
               onClose={() => setDevMenu(null)}
@@ -1502,6 +1660,7 @@ export function VoiceControls({ large }: { large?: boolean }) {
             />
           )}
         </div>
+        )}
         <button
           title="Sair da chamada"
           onClick={() => leaveVoice()}
@@ -2681,7 +2840,10 @@ export function VoiceChannelMembers({ channelId, serverId }: { channelId: string
   const myChannel = useVoice((v) => v.channelId);
   const users = useLine((s) => s.users);
   const serverMembers = useLine((s) => (serverId ? s.members[serverId] : undefined)); // apelidos e foto do servidor
-  const list = participants(states, channelId);
+  const stage = useLine((s) => !!s.channels[channelId]?.stage);
+  // Canal palco: quem está no palco primeiro, depois a plateia.
+  const everyone = participants(states, channelId);
+  const list = stage ? [...everyone.filter((p) => p.onStage), ...everyone.filter((p) => !p.onStage)] : everyone;
   const canInvite = !!serverId && myChannel === channelId;
   const [menu, setMenu] = useState<{ userId: string; x: number; y: number } | null>(null);
   const hasMusic = useMusic((m) => !!m.states[channelId]);
@@ -2723,8 +2885,13 @@ export function VoiceChannelMembers({ channelId, serverId }: { channelId: string
               </StyledName>
             </span>
             <span className="flex shrink-0 items-center gap-1.5 text-muted">
+              {stage && p.handRaisedAt && (
+                <span title="Levantou a mão" className="text-accent">
+                  <Icons.Hand size={15} />
+                </span>
+              )}
               {p.cameraStreamId && <SolidVideo size={15} />}
-              {(p.muted || p.deafened || p.serverMuted || p.serverDeafened) && (
+              {(stage && !p.onStage ? p.deafened || p.serverDeafened : p.muted || p.deafened || p.serverMuted || p.serverDeafened) && (
                 <span
                   title={
                     p.serverDeafened || p.serverMuted

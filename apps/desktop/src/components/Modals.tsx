@@ -223,7 +223,7 @@ function CreateChannelModal({
   modal: Extract<ModalState, { kind: 'create-channel' }>;
   onClose: () => void;
 }) {
-  const [type, setType] = useState<'text' | 'voice'>('text');
+  const [type, setType] = useState<'text' | 'voice' | 'forum' | 'stage'>('text');
   const [name, setName] = useState('');
   const nameRef = useRef<HTMLInputElement>(null);
   const [isPrivate, setIsPrivate] = useState(false);
@@ -252,12 +252,13 @@ function CreateChannelModal({
     run(async () => {
       const channel = await api.createChannel(modal.serverId, {
         name,
-        type,
+        type: type === 'stage' ? 'voice' : type,
+        ...(type === 'stage' ? { stage: true } : {}),
         categoryId: modal.categoryId,
         ...(isPrivate ? { isPrivate: true, memberIds, roleIds } : {}),
       });
       actions.upsertChannel(rating ? await api.updateChannel(channel.id, { rating, nsfw: rating === '18' }) : channel);
-      if (channel.type === 'text') {
+      if (channel.type === 'text' || channel.type === 'forum') {
         actions.goServer(modal.serverId, channel.id);
         mobile.showMain();
       }
@@ -268,6 +269,8 @@ function CreateChannelModal({
   const types = [
     { id: 'text' as const, icon: <Icons.Hash size={18} />, label: 'Texto', hint: 'Envie mensagens, imagens, GIFs, emojis, opiniões e piadas' },
     { id: 'voice' as const, icon: <Icons.Speaker size={18} />, label: 'Voz', hint: 'Passe tempo com a turma com voz, vídeo e compartilhamento de tela' },
+    { id: 'forum' as const, icon: <Icons.Forum size={18} />, label: 'Fórum', hint: 'Posts com título e tags, cada um com a própria conversa. Bom para dúvidas, ideias e guias' },
+    { id: 'stage' as const, icon: <Icons.Stage size={18} />, label: 'Palco', hint: 'Para lives e eventos: quem está no palco fala, a plateia ouve e levanta a mão para falar' },
   ];
 
   return (
@@ -308,14 +311,14 @@ function CreateChannelModal({
         <div>
           <p className="mb-2 text-sm font-semibold text-soft">Nome do canal</p>
           <div className="flex items-center gap-2 rounded-lg border border-edge bg-rail px-3 focus-within:border-accent">
-            {type === 'text' ? <Icons.Hash size={18} className="text-muted" /> : <Icons.Speaker size={18} className="text-muted" />}
+            {type === 'text' ? <Icons.Hash size={18} className="text-muted" /> : type === 'forum' ? <Icons.Forum size={18} className="text-muted" /> : type === 'stage' ? <Icons.Stage size={18} className="text-muted" /> : <Icons.Speaker size={18} className="text-muted" />}
             <input
               ref={nameRef}
               autoFocus
               required
               value={name}
               maxLength={100}
-              onChange={(e) => setName(type === 'text' ? e.target.value.replace(/\s/g, '-') : e.target.value)}
+              onChange={(e) => setName(type !== 'voice' && type !== 'stage' ? e.target.value.replace(/\s/g, '-') : e.target.value)}
               placeholder="novo-canal"
               className="h-10 flex-1 bg-transparent outline-none placeholder:text-muted"
             />
@@ -432,11 +435,17 @@ function EditChannelModal({ channelId, onClose }: { channelId: string; onClose: 
   const [look, setLook] = useState<ChannelLook | null>(channel?.look ?? null);
   const [tab, setTab] = useState<'general' | 'permissions' | 'look'>('general');
   const [userLimit, setUserLimit] = useState(channel?.userLimit ?? 0);
+  const [forumTags, setForumTags] = useState<ForumTagDraft[]>(() => (channel?.forumTags ?? []).map((t) => ({ ...t, emoji: t.emoji ?? '' })));
+  const [stage, setStage] = useState(!!channel?.stage);
   const { busy, error, run } = useAction();
   if (!channel) return null;
   const isText = channel.type !== 'voice';
   const lookChanged = !isText && JSON.stringify(look ?? null) !== JSON.stringify(channel.look ?? null);
-  const hasAccess = !!channel.serverId && (channel.type === 'text' || channel.type === 'voice');
+  const hasAccess = !!channel.serverId && (channel.type === 'text' || channel.type === 'voice' || channel.type === 'forum');
+  const isForum = channel.type === 'forum';
+  const cleanTags = forumTags.filter((t) => t.name.trim()).map((t) => ({ ...(t.id ? { id: t.id } : {}), name: t.name.trim(), emoji: t.emoji.trim() || null }));
+  const tagsChanged =
+    isForum && JSON.stringify(cleanTags) !== JSON.stringify((channel.forumTags ?? []).map((t) => ({ id: t.id, name: t.name, emoji: t.emoji || null })));
   const accessChanged =
     isPrivate !== !!channel.isPrivate ||
     restricted !== !!channel.interactRestricted ||
@@ -444,7 +453,8 @@ function EditChannelModal({ channelId, onClose }: { channelId: string; onClose: 
     (restricted && (!sameSet(interactRoleIds, channel.interactRoleIds) || !sameSet(interactMemberIds, channel.interactMemberIds)));
   const ratingChanged = rating !== channelRating(channel);
   const limitChanged = channel.type === 'voice' && userLimit !== (channel.userLimit ?? 0);
-  const changed = name.trim() !== channel.name || topic.trim() !== (channel.topic ?? '') || accessChanged || ratingChanged || lookChanged || limitChanged;
+  const stageChanged = channel.type === 'voice' && !!channel.serverId && stage !== !!channel.stage;
+  const changed = name.trim() !== channel.name || topic.trim() !== (channel.topic ?? '') || accessChanged || ratingChanged || lookChanged || limitChanged || tagsChanged || stageChanged;
   const emptyPrivate = isPrivate && !roleIds.length && !memberIds.length;
   // Canal de voz: classificação no topo do Geral e "Quem pode ver/falar" na aba Permissões.
   const voiceTabs = !isText && hasAccess && !!channel.serverId;
@@ -462,6 +472,8 @@ function EditChannelModal({ channelId, onClose }: { channelId: string; onClose: 
                 ...(hasAccess && ratingChanged ? { rating: rating ?? '', nsfw: rating === '18' } : {}),
                 ...(lookChanged ? { look } : {}),
                 ...(limitChanged ? { userLimit } : {}),
+                ...(tagsChanged ? { forumTags: cleanTags } : {}),
+                ...(stageChanged ? { stage } : {}),
                 ...(hasAccess && accessChanged
                   ? {
                       access: {
@@ -514,7 +526,8 @@ function EditChannelModal({ channelId, onClose }: { channelId: string; onClose: 
         <div>
           <p className="mb-2 text-sm font-semibold text-soft">Nome do canal</p>
           <div className="flex items-center gap-2 rounded-lg border border-edge bg-rail px-3 focus-within:border-accent">
-            {isText ? <Icons.Hash size={18} className="text-muted" /> : <Icons.Speaker size={18} className="text-muted" />}
+            {isForum ? <Icons.Forum size={18} className="text-muted" /> : isText ? <Icons.Hash size={18} className="text-muted" /> : <Icons.Speaker size={18} className="text-muted" />}
+            {isText ? <Icons.Hash size={18} className="text-muted" /> : stage ? <Icons.Stage size={18} className="text-muted" /> : <Icons.Speaker size={18} className="text-muted" />}
             <input
               ref={nameRef}
               autoFocus
@@ -546,6 +559,32 @@ function EditChannelModal({ channelId, onClose }: { channelId: string; onClose: 
             <p className="mt-2 text-sm text-muted">
               Limita o número de usuários que podem se conectar a este canal de voz. Os usuários com a permissão{' '}
               <span className="font-semibold text-soft">Mover membros</span> podem ignorar este limite e mover outros usuários ao canal.
+            </p>
+          </div>
+        )}
+        {isForum && <ForumTagsEditor tags={forumTags} onChange={setForumTags} />}
+        {channel.type === 'voice' && channel.serverId && (
+          <div>
+            <div className="flex items-center justify-between gap-4">
+              <span className="flex items-center gap-1.5 font-semibold">
+                <Icons.Stage size={16} />
+                Modo palco
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={stage}
+                aria-label="Modo palco"
+                onClick={() => setStage((v) => !v)}
+                className={cx('relative h-6 w-11 shrink-0 rounded-full transition-colors', stage ? 'bg-accent' : 'bg-edge')}
+              >
+                <span className={cx('absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all', stage ? 'left-[22px]' : 'left-0.5')} />
+              </button>
+            </div>
+            <p className="mt-1 text-sm text-muted">
+              Só quem está no palco fala; o resto ouve e pode levantar a mão. Quem tem{' '}
+              <span className="font-semibold text-soft">Silenciar membros</span> ou <span className="font-semibold text-soft">Mover membros</span> modera o palco.
+              {stageChanged && stage && ' Quem já está no canal vai para a plateia ao salvar.'}
             </p>
           </div>
         )}
@@ -614,6 +653,58 @@ function EditChannelModal({ channelId, onClose }: { channelId: string; onClose: 
         </div>
       </form>
     </Modal>
+  );
+}
+
+type ForumTagDraft = { id?: string; name: string; emoji: string; key?: string };
+
+/** Tags do canal fórum: quem posta escolhe até 5 delas; quem lê filtra a lista por elas. */
+function ForumTagsEditor({ tags, onChange }: { tags: ForumTagDraft[]; onChange: (t: ForumTagDraft[]) => void }) {
+  const set = (i: number, patch: Partial<ForumTagDraft>) => onChange(tags.map((t, k) => (k === i ? { ...t, ...patch } : t)));
+  return (
+    <div>
+      <p className="mb-1 text-sm font-semibold text-soft">Tags dos posts</p>
+      <p className="mb-2 text-sm text-muted">Quem publica escolhe até 5 tags no post, e todo mundo pode filtrar a lista por elas.</p>
+      <div className="space-y-1.5">
+        {tags.map((t, i) => (
+          <div key={t.id ?? t.key ?? i} className="flex items-center gap-2">
+            <input
+              value={t.emoji}
+              maxLength={16}
+              onChange={(e) => set(i, { emoji: e.target.value })}
+              placeholder="🙂"
+              title="Emoji (opcional)"
+              className="h-9 w-12 shrink-0 rounded-lg border border-edge bg-rail text-center outline-none focus:border-accent"
+            />
+            <input
+              value={t.name}
+              maxLength={24}
+              onChange={(e) => set(i, { name: e.target.value })}
+              placeholder="Nome da tag"
+              className="h-9 min-w-0 flex-1 rounded-lg border border-edge bg-rail px-3 text-sm outline-none placeholder:text-muted focus:border-accent"
+            />
+            <button
+              type="button"
+              title="Remover tag"
+              onClick={() => onChange(tags.filter((_, k) => k !== i))}
+              className="shrink-0 rounded-md p-1.5 text-muted hover:bg-hover hover:text-danger"
+            >
+              <Icons.Trash size={16} />
+            </button>
+          </div>
+        ))}
+      </div>
+      {tags.length < 20 && (
+        <button
+          type="button"
+          onClick={() => onChange([...tags, { name: '', emoji: '', key: Math.random().toString(36).slice(2) }])}
+          className="mt-2 inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium text-accent hover:bg-hover"
+        >
+          <Icons.Plus size={16} />
+          Adicionar tag
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -764,10 +855,21 @@ function CreateThreadModal({
   );
 }
 
+const POLL_DURATIONS = [
+  { value: '0', label: 'Sem prazo' },
+  { value: String(3600), label: '1 hora' },
+  { value: String(4 * 3600), label: '4 horas' },
+  { value: String(8 * 3600), label: '8 horas' },
+  { value: String(24 * 3600), label: '24 horas' },
+  { value: String(3 * 24 * 3600), label: '3 dias' },
+  { value: String(7 * 24 * 3600), label: '1 semana' },
+];
+
 function CreatePollModal({ channelId, onClose }: { channelId: string; onClose: () => void }) {
   const [question, setQuestion] = useState('');
   const [options, setOptions] = useState(['', '']);
   const [multi, setMulti] = useState(false);
+  const [duration, setDuration] = useState(String(24 * 3600));
   const { busy, error, run } = useAction();
   const filled = options.filter((o) => o.trim()).length;
   const setOption = (i: number, v: string) => setOptions((list) => list.map((o, j) => (j === i ? v : o)));
@@ -778,7 +880,7 @@ function CreatePollModal({ channelId, onClose }: { channelId: string; onClose: (
         onSubmit={(e) => {
           e.preventDefault();
           run(async () => {
-            actions.addMessage(await api.createPoll(channelId, question, options, multi));
+            actions.addMessage(await api.createPoll(channelId, question, options, multi, Number(duration) || null));
             onClose();
           });
         }}
@@ -814,6 +916,9 @@ function CreatePollModal({ channelId, onClose }: { channelId: string; onClose: (
           <Checkbox checked={multi} onChange={setMulti} />
           Permitir escolher mais de uma opção
         </label>
+        <Field label="Prazo para votar" group>
+          <Select value={duration} onChange={setDuration} options={POLL_DURATIONS} />
+        </Field>
         <ErrorText>{error}</ErrorText>
         <div className="flex justify-end gap-2">
           <Button type="button" variant="ghost" onClick={onClose}>

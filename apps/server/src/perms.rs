@@ -44,13 +44,15 @@ pub const SET_VOICE_STATUS: i64 = 1 << 26;
 pub const POST_NOTES: i64 = 1 << 27;
 /// Criar enquetes.
 pub const CREATE_POLLS: i64 = 1 << 28;
+/// Adicionar, renomear e excluir os emojis personalizados do servidor.
+pub const MANAGE_EMOJIS: i64 = 1 << 29;
 
 /// O que um canal com "quem pode interagir" tira de quem não está na lista.
 /// Ver o canal e entrar na voz continuam valendo (fica só lendo / só ouvindo).
 pub const INTERACT: i64 =
     SEND_MESSAGES | ATTACH_FILES | CREATE_THREADS | SPEAK | VIDEO | STREAM | CREATE_POLLS;
 
-pub const ALL: i64 = (1 << 29) - 1;
+pub const ALL: i64 = (1 << 30) - 1;
 
 /// Canal de comentários das Novidades: todo mundo conversa, ninguém modera (só admins do Line).
 pub const NEWS: i64 = ALL

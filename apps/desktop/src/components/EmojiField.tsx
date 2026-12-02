@@ -5,6 +5,9 @@ import { createPortal } from 'react-dom';
 import { placeAround, useFloating } from '@/lib/floating';
 import { EMOJI_FONT, EmojiPicker, loadEmojis, pushRecentEmoji, readRecent, readTone, withTone, type EmojiGroup } from './EmojiPicker';
 import { cx, Icons, Input } from './ui';
+import type { CustomEmoji } from '@line/shared';
+import { emojiImageUrl, loadCustomEmojis, useCustomEmojis } from '@/lib/customEmojis';
+import { useLine } from '@/lib/store';
 
 type Field = HTMLInputElement | HTMLTextAreaElement;
 
@@ -27,7 +30,22 @@ export function insertIntoField(el: Field, text: string) {
 }
 
 /** Botão de emojis para o fim de uma caixa de texto (abre o seletor padrão do Line). */
-export function EmojiButton({ target, className, size = 18, onPickerClose }: { target: RefObject<Field | null>; className?: string; size?: number; onPickerClose?: () => void }) {
+export function EmojiButton({
+  target,
+  className,
+  size = 18,
+  onPickerClose,
+  custom,
+  serverId,
+}: {
+  target: RefObject<Field | null>;
+  className?: string;
+  size?: number;
+  onPickerClose?: () => void;
+  /** Mostra também os emojis personalizados dos servidores (só em mensagens). */
+  custom?: boolean;
+  serverId?: string | null;
+}) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   return (
     <>
@@ -46,10 +64,12 @@ export function EmojiButton({ target, className, size = 18, onPickerClose }: { t
       >
         <Icons.Smile size={size} />
       </button>
-      <EmojiSuggest target={target} />
+      <EmojiSuggest target={target} custom={custom} serverId={serverId} />
       {anchor && (
         <EmojiPicker
           anchor={anchor}
+          custom={custom ? 'text' : undefined}
+          serverId={serverId}
           onClose={() => {
             setAnchor(null);
             onPickerClose?.();
@@ -144,7 +164,19 @@ function score(en: Entry, q: string): { s: number; code: string } | null {
   return s === Infinity ? null : { s, code };
 }
 
-type Hit = { e: string; name: string; code: string; s: number; order: number };
+type Hit = { e: string; name: string; code: string; s: number; order: number; custom?: CustomEmoji };
+
+/** Emojis personalizados que combinam com o que foi digitado (os do servidor atual primeiro). */
+function searchCustom(list: CustomEmoji[], raw: string, serverId: string | null | undefined, limit = 10): Hit[] {
+  const q = fold(raw).replace(/-/g, '_');
+  if (q.length < 2) return [];
+  const hits: Hit[] = [];
+  list.forEach((c, order) => {
+    const s = c.name === q ? 0 : c.name.startsWith(q) ? 1 : c.name.split('_').some((p) => p.startsWith(q)) ? 2 : q.length >= 3 && c.name.includes(q) ? 4 : -1;
+    if (s >= 0) hits.push({ e: c.id, name: '', code: c.name, s: s + (c.serverId === serverId ? 0 : 0.5), order, custom: c });
+  });
+  return hits.sort((a, b) => a.s - b.s || a.code.length - b.code.length).slice(0, limit);
+}
 
 function searchEmojis(groups: EmojiGroup[], raw: string, limit = 10): Hit[] {
   const q = fold(raw).replace(/-/g, '_');
@@ -183,7 +215,26 @@ const CLOSED = /(?:^|[\s([{"'])(:([\p{L}\p{N}_+\-]{2,40}):)$/u;
  * Setas escolhem, Enter/Tab colocam o emoji e Esc fecha. Fechar com ":" num nome exato também troca pelo emoji.
  * Usa o tom de pele escolhido no seletor e guarda o emoji nos Recentes.
  */
-export function EmojiSuggest({ target, anchor }: { target: RefObject<Field | null>; anchor?: RefObject<HTMLElement | null> }) {
+export function EmojiSuggest({
+  target,
+  anchor,
+  custom,
+  serverId,
+}: {
+  target: RefObject<Field | null>;
+  anchor?: RefObject<HTMLElement | null>;
+  /** Sugere também os emojis personalizados (entram como `:nome:`, viram o emoji ao enviar). */
+  custom?: boolean;
+  serverId?: string | null;
+}) {
+  const customAll = useCustomEmojis((s) => s.list);
+  const servers = useLine((s) => s.servers);
+  const customList = useMemo(() => (custom ? customAll.filter((c) => servers[c.serverId]) : []), [custom, customAll, servers]);
+  const customRef = useRef(customList);
+  customRef.current = customList;
+  useEffect(() => {
+    if (custom) void loadCustomEmojis();
+  }, [custom]);
   const [groups, setGroups] = useState<EmojiGroup[] | null>(null);
   const [hit, setHit] = useState<{ start: number; end: number; query: string } | null>(null);
   const [active, setActive] = useState(0);
@@ -193,7 +244,11 @@ export function EmojiSuggest({ target, anchor }: { target: RefObject<Field | nul
   const groupsRef = useRef(groups);
   groupsRef.current = groups;
 
-  const results = useMemo(() => (groups && hit ? searchEmojis(groups, hit.query) : []), [groups, hit]);
+  const results = useMemo(() => {
+    if (!hit) return [];
+    const mine = searchCustom(customList, hit.query, serverId);
+    return [...mine, ...(groups ? searchEmojis(groups, hit.query) : [])].slice(0, Math.max(10, Math.min(mine.length, 15)));
+  }, [groups, hit, customList, serverId]);
   const open = !!hit && closedAt !== hit.start && results.length > 0;
   const state = useRef({ open, results, active, hit });
   state.current = { open, results, active, hit };
@@ -210,7 +265,13 @@ export function EmojiSuggest({ target, anchor }: { target: RefObject<Field | nul
     fresh.then(setGroups).catch(() => {});
   };
 
-  const pick = (el: Field, e: string, start: number, end: number) => {
+  const pick = (el: Field, e: string, start: number, end: number, c?: CustomEmoji) => {
+    if (c) {
+      setHit(null);
+      el.setSelectionRange(start, end);
+      insertIntoField(el, `:${c.name}: `);
+      return;
+    }
     const emoji = withTone(e, readTone());
     pushRecentEmoji(e);
     setHit(null);
@@ -244,6 +305,11 @@ export function EmojiSuggest({ target, anchor }: { target: RefObject<Field | nul
       const caret = el.selectionStart ?? el.value.length;
       const closed = CLOSED.exec(el.value.slice(0, caret));
       const g = groupsRef.current;
+      // Nome exato de um emoji personalizado: fica como está (vira o emoji ao enviar).
+      if (closed && customRef.current.some((c) => c.name === closed[2])) {
+        setHit(null);
+        return;
+      }
       if (closed && g && !(ev as InputEvent).isComposing) {
         const e = exactEmoji(g, closed[2]!);
         if (e) {
@@ -273,7 +339,7 @@ export function EmojiSuggest({ target, anchor }: { target: RefObject<Field | nul
       } else if ((ev.key === 'Enter' && !ev.shiftKey) || ev.key === 'Tab') {
         stop();
         const r = results[Math.min(active, results.length - 1)];
-        if (r) pick(el, r.e, hit.start, hit.end);
+        if (r) pick(el, r.e, hit.start, hit.end, r.custom);
       } else if (ev.key === 'Escape') {
         stop();
         setClosedAt(hit.start);
@@ -333,21 +399,25 @@ export function EmojiSuggest({ target, anchor }: { target: RefObject<Field | nul
       </p>
       {results.map((r, i) => (
         <button
-          key={r.e}
+          key={r.custom ? `c:${r.e}` : r.e}
           type="button"
           data-active={i === active}
           onMouseEnter={() => setActive(i)}
           onClick={() => {
             const el = target.current;
-            if (el && hit) pick(el, r.e, hit.start, hit.end);
+            if (el && hit) pick(el, r.e, hit.start, hit.end, r.custom);
           }}
           className={cx('flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left', i === active && 'bg-hover')}
         >
-          <span className="flex h-6 w-6 shrink-0 items-center justify-center text-[20px] leading-none" style={{ fontFamily: EMOJI_FONT }}>
-            {withTone(r.e, readTone())}
-          </span>
+          {r.custom ? (
+            <img src={emojiImageUrl(r.custom)} alt="" className="h-6 w-6 shrink-0 object-contain" />
+          ) : (
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center text-[20px] leading-none" style={{ fontFamily: EMOJI_FONT }}>
+              {withTone(r.e, readTone())}
+            </span>
+          )}
           <span className="min-w-0 flex-1 truncate text-[15px] font-medium">:{r.code}:</span>
-          <span className="max-w-[45%] shrink-0 truncate text-xs text-muted">{r.name}</span>
+          <span className="max-w-[45%] shrink-0 truncate text-xs text-muted">{r.custom ? servers[r.custom.serverId]?.name : r.name}</span>
         </button>
       ))}
     </div>,

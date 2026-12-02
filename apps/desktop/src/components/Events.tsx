@@ -5,6 +5,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, type EventInput, type ServerActivity } from '@/lib/api';
 import { actions, channelPermsOf, displayNameIn, useLine } from '@/lib/store';
 import { joinVoice, useVoice } from '@/lib/voice';
+import { dismissEventReminder, useEventReminders } from '@/lib/eventReminders';
+import { ensureServerLoaded } from '@/lib/session';
 import { hasPerm, Perm } from '@line/shared';
 import { confirmDialog, showError } from './Dialogs';
 import { EmojiInput, EmojiTextarea } from './EmojiField';
@@ -532,6 +534,11 @@ function EventPanel({
           )}
 
           {phase(event) !== 'past' && <RsvpButtons event={event} onChange={onChange} big />}
+          {phase(event) === 'next' && event.rsvps.some((r) => r.userId === meId && r.status === 'going') && (
+            <p className="-mt-2 flex items-center gap-1.5 text-xs text-muted">
+              <Icons.Bell size={13} className="shrink-0" /> Você recebe um lembrete 15 minutos antes e quando começar.
+            </p>
+          )}
 
           {canEdit && (
             <div className="flex gap-2">
@@ -837,5 +844,84 @@ function EventEditor({
         <ErrorText>{error}</ErrorText>
       </div>
     </Modal>
+  );
+}
+
+// ---------- lembretes ----------
+
+/** Cartões de lembrete no canto da tela para os eventos em que marquei "Vou". */
+export function EventReminders() {
+  const list = useEventReminders((s) => s.list);
+  const inVoice = useVoice((s) => s.channelId);
+  // O cartão de "começou" some sozinho depois de 10 minutos; o de "15 minutos", quando o evento começa.
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!list.length) return;
+    const t = window.setInterval(() => tick((n) => n + 1), 30_000);
+    return () => window.clearInterval(t);
+  }, [list.length]);
+  useEffect(() => {
+    for (const r of list) {
+      const start = new Date(r.event.startsAt).getTime();
+      if (Date.now() > start + 10 * 60_000 || (r.kind === 'soon' && Date.now() > start + 60_000)) dismissEventReminder(r.event.id);
+    }
+  });
+  if (!list.length) return null;
+  const open = async (serverId: string, channelId: string) => {
+    await ensureServerLoaded(serverId).catch(() => {});
+    actions.goServer(serverId, channelId);
+  };
+  return (
+    <div className="fixed top-12 right-4 z-40 flex w-[min(340px,calc(100vw-2rem))] flex-col gap-2">
+      {list.map((r) => {
+        const e = r.event;
+        const voice = e.voiceChannelId;
+        return (
+          <div key={e.id} className="rounded-xl border border-edge bg-side p-4 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <span className="flex h-9 w-9 min-w-9 shrink-0 items-center justify-center rounded-full bg-accent/15 p-0 text-accent" style={{ aspectRatio: '1' }}>
+                <Icons.Bell size={18} />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className={cx('text-xs font-bold uppercase', r.kind === 'start' ? 'text-online' : 'text-accent')}>
+                  {r.kind === 'start' ? 'Começou agora' : 'Começa em 15 minutos'}
+                </p>
+                <p className="truncate font-bold">{e.title}</p>
+                <p className="truncate text-xs text-muted">
+                  {[r.serverName, r.voiceChannelName ? `Canal de voz: ${r.voiceChannelName}` : e.location].filter(Boolean).join(' · ')}
+                </p>
+              </div>
+              <button title="Fechar" onClick={() => dismissEventReminder(e.id)} className="shrink-0 rounded p-1 text-muted hover:bg-hover hover:text-fg">
+                <Icons.X size={16} />
+              </button>
+            </div>
+            <div className="mt-3 flex gap-2">
+              {voice && inVoice !== voice && (
+                <Button
+                  className="flex-1"
+                  onClick={async () => {
+                    dismissEventReminder(e.id);
+                    await open(e.serverId, voice);
+                    void joinVoice(voice);
+                  }}
+                >
+                  <Icons.Speaker size={15} /> Entrar na call
+                </Button>
+              )}
+              <Button
+                variant="subtle"
+                className="flex-1"
+                onClick={() => {
+                  dismissEventReminder(e.id);
+                  void open(e.serverId, e.channelId);
+                }}
+              >
+                Ver evento
+              </Button>
+            </div>
+          </div>
+        );
+      })}
+    </div>
   );
 }

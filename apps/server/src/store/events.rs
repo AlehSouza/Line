@@ -98,6 +98,17 @@ impl Q<'_> {
         list.into_iter().map(|e| self.with_rsvps(e)).collect()
     }
 
+    /// Eventos que começam em (from, to], para os lembretes.
+    pub fn events_starting_between(&self, from: &str, to: &str) -> Vec<Event> {
+        let list: Vec<Event> = {
+            let mut st = ok(self.c.prepare_cached(
+                "SELECT * FROM events WHERE starts_at > ? AND starts_at <= ? ORDER BY starts_at",
+            ));
+            ok(ok(st.query_map([from, to], from_row)).collect())
+        };
+        list.into_iter().map(|e| self.with_rsvps(e)).collect()
+    }
+
     pub fn create_event(
         &self,
         server_id: &str,

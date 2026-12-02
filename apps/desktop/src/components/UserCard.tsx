@@ -8,7 +8,7 @@ import { api, fileUrl } from '@/lib/api';
 import { actions, useServerLook, displayNameIn, permsOf, topPosition, useLine, useMemberColor } from '@/lib/store';
 import { joinVoice, useVoice } from '@/lib/voice';
 import { ensureServerLoaded } from '@/lib/session';
-import { Avatar, Button, cx, DefaultServerIcon, ErrorText, Icons, Modal, presenceLabel } from './ui';
+import { Avatar, Button, cx, DefaultServerIcon, ErrorText, Icons, Modal, OfficialTag, presenceLabel } from './ui';
 import { UserTagBadge } from './ServerTag';
 import { EmojiButton } from './EmojiField';
 import { StatusPicker } from './StatusPicker';
@@ -178,7 +178,7 @@ export function UserCard({
           {/* eslint-disable-next-line @next/next/no-img-element */}
           {banner && <img src={banner} alt="" className="h-full w-full object-cover" />}
           <div className="absolute top-2.5 right-2.5 flex gap-1.5">
-            {!isMe && !user.bot && !state && (
+            {!isMe && !user.bot && !user.official && !state && (
               <TopButton title="Adicionar amigo" onClick={() => run(async () => actions.upsertFriend(await api.addFriend(user.username)))}>
                 <Icons.UserPlus size={17} />
               </TopButton>
@@ -224,7 +224,7 @@ export function UserCard({
                   </EditProfileMenu>
                 )}
               </span>
-            ) : user.bot ? null : (
+            ) : user.bot || user.official ? null : (
             <span className="relative">
               <TopButton title="Mais" onClick={() => setMenu((v) => !v)}>
                 <Icons.More size={17} />
@@ -283,10 +283,11 @@ export function UserCard({
               {shownName}
             </StyledName>
             <UserTagBadge user={user} />
+            {user.official && <OfficialTag />}
           </p>
           {/* Agente: o nome de usuário dele é um código interno, não aparece em lugar nenhum. */}
           <p className="truncate text-sm text-soft">
-            {user.bot ? 'Agente do servidor' : user.username}
+            {user.bot ? 'Agente do servidor' : user.official ? 'Conta oficial do Line' : user.username}
             {user.pronouns && <span className="text-muted"> • <span data-tip="Pronomes" style={{ cursor: 'default' }}>{user.pronouns}</span></span>}
           </p>
           {user.customStatus && <p className="mt-1.5 text-sm text-soft">{user.customStatus}</p>}
@@ -336,7 +337,7 @@ export function UserCard({
             <div className="mt-4 space-y-2">
               <StatusPicker status={me.status} until={me.statusUntil ?? null} onPick={(st, m) => void setStatus(st, m)} />
             </div>
-          ) : user.bot ? null : state === 'blocked' ? (
+          ) : user.bot || user.official ? null : state === 'blocked' ? (
             <p className="mt-4 rounded-lg bg-side/70 px-3 py-2 text-sm text-muted">Você bloqueou essa pessoa.</p>
           ) : inline ? null : (
             <form

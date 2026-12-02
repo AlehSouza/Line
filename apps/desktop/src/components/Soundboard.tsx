@@ -16,11 +16,11 @@ import {
   toggleFavorite,
   trimToWav,
   useSounds,
-  waveform,
 } from "@/lib/sounds";
 import { useVoice } from "@/lib/voice";
 import { confirmDialog, showError, toast } from "./Dialogs";
 import { EMOJI_FONT, EmojiPicker } from "./EmojiPicker";
+import { SoundTrimmer } from "./SoundTrimmer";
 import { Avatar, Button, cx, Icons, Input, Modal, Slider } from "./ui";
 
 const MAX_SOUNDS = 15;
@@ -634,8 +634,6 @@ export function SoundboardSettings({ serverId }: { serverId: string }) {
 
 // ---------- enviar um som ----------
 
-const BARS = 90;
-
 function UploadSoundModal({
   serverId,
   onClose,
@@ -644,10 +642,8 @@ function UploadSoundModal({
   onClose: () => void;
 }) {
   const fileInput = useRef<HTMLInputElement>(null);
-  const wave = useRef<HTMLDivElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [buf, setBuf] = useState<AudioBuffer | null>(null);
-  const [peaks, setPeaks] = useState<number[]>([]);
   const [range, setRange] = useState<[number, number]>([0, 0]);
   const [name, setName] = useState("");
   const [emoji, setEmoji] = useState("");
@@ -659,7 +655,6 @@ function UploadSoundModal({
 
   useEffect(() => () => stopRef.current?.(), []);
 
-  const duration = buf?.duration ?? 0;
   const len = range[1] - range[0];
 
   const pick = async (f: File | undefined) => {
@@ -669,7 +664,6 @@ function UploadSoundModal({
       const b = await decodeFile(f);
       setFile(f);
       setBuf(b);
-      setPeaks(waveform(b, BARS));
       setRange([0, Math.min(b.duration, MAX_SOUND_SECONDS)]);
       if (!name) setName(f.name.replace(/\.[^.]+$/, "").slice(0, 32));
     } catch {
@@ -680,24 +674,29 @@ function UploadSoundModal({
     }
   };
 
-  const togglePreview = () => {
-    if (stopRef.current) return stopRef.current();
-    if (!buf) return;
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
+
+  /** Toca o pedaço [from, to] do arquivo (o trecho inteiro ou uma ponta do corte). */
+  const play = (from: number, to: number) => {
+    stopRef.current?.();
+    if (!buf || to <= from) return;
     const ctx = new AudioContext();
     const src = ctx.createBufferSource();
     src.buffer = buf;
     const gain = ctx.createGain();
-    gain.gain.value = volume / 100;
+    gain.gain.value = volumeRef.current / 100;
     src.connect(gain).connect(ctx.destination);
     const startedAt = ctx.currentTime;
-    src.start(0, range[0], len);
+    src.start(0, from, to - from);
     let raf = 0;
     const tick = () => {
-      setHead(range[0] + (ctx.currentTime - startedAt));
+      setHead(from + (ctx.currentTime - startedAt));
       raf = requestAnimationFrame(tick);
     };
     tick();
     const stop = () => {
+      if (stopRef.current !== stop) return;
       cancelAnimationFrame(raf);
       try {
         src.stop();
@@ -710,36 +709,6 @@ function UploadSoundModal({
     };
     src.onended = stop;
     stopRef.current = stop;
-  };
-
-  /** Arrasta uma das alças do corte. O trecho nunca passa de 5 s. */
-  const drag = (which: 0 | 1) => (e: React.PointerEvent) => {
-    e.preventDefault();
-    stopRef.current?.();
-    const el = wave.current;
-    if (!el || !duration) return;
-    const move = (ev: PointerEvent) => {
-      const r = el.getBoundingClientRect();
-      const t =
-        Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)) * duration;
-      setRange(([a, b]) => {
-        if (which === 0) {
-          const na = Math.min(Math.max(t, b - MAX_SOUND_SECONDS, 0), b - 0.1);
-          return [na, b];
-        }
-        const nb = Math.max(
-          Math.min(t, a + MAX_SOUND_SECONDS, duration),
-          a + 0.1,
-        );
-        return [a, nb];
-      });
-    };
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
   };
 
   const submit = async () => {
@@ -769,14 +738,13 @@ function UploadSoundModal({
     }
   };
 
-  const pct = (t: number) => (duration ? (t / duration) * 100 : 0);
   const label = "mb-2 block text-sm font-semibold";
 
   return (
     <Modal
       title="Enviar um som"
       onClose={onClose}
-      width={460}
+      width={600}
       footer={
         <div className="grid w-full grid-cols-2 gap-3">
           <Button variant="subtle" onClick={onClose}>
@@ -794,71 +762,16 @@ function UploadSoundModal({
       <div className="space-y-5">
         {buf && (
           <div>
-            <span className={label}>Prévia</span>
-            <div className="flex items-center gap-3 rounded-lg bg-main p-3">
-              <div className="flex w-12 shrink-0 flex-col items-center gap-1">
-                <button
-                  onClick={togglePreview}
-                  title={head != null ? "Parar" : "Ouvir o trecho"}
-                  className="rounded-full p-1.5 text-fg hover:bg-hover"
-                >
-                  {head != null ? (
-                    <Icons.Pause size={16} />
-                  ) : (
-                    <Icons.Play size={16} />
-                  )}
-                </button>
-                <span
-                  className={cx(
-                    "text-[11px] font-semibold",
-                    len > MAX_SOUND_SECONDS + 0.01 ? "text-danger" : "text-sun",
-                  )}
-                >
-                  {len.toFixed(2)}s
-                </span>
-              </div>
-              <div ref={wave} className="relative h-16 flex-1 select-none">
-                <div className="absolute inset-0 flex items-center gap-px">
-                  {peaks.map((p, i) => {
-                    const t = ((i + 0.5) / BARS) * duration;
-                    const inside = t >= range[0] && t <= range[1];
-                    return (
-                      <span
-                        key={i}
-                        className={cx(
-                          "flex-1 rounded-full",
-                          inside ? "bg-fg" : "bg-edge",
-                        )}
-                        style={{ height: `${Math.max(6, p * 100)}%` }}
-                      />
-                    );
-                  })}
-                </div>
-                {head != null && (
-                  <span
-                    className="absolute inset-y-0 w-0.5 bg-accent"
-                    style={{ left: `${pct(head)}%` }}
-                  />
-                )}
-                {([0, 1] as const).map((w) => (
-                  <span
-                    key={w}
-                    onPointerDown={drag(w)}
-                    title={w === 0 ? "Início do corte" : "Fim do corte"}
-                    className="absolute inset-y-0 -ml-1.5 flex w-3 cursor-ew-resize items-center justify-center"
-                    style={{ left: `${pct(range[w])}%` }}
-                  >
-                    <span className="h-full w-0.5 bg-fg" />
-                    <span className="absolute h-4 w-2 rounded-sm bg-fg" />
-                  </span>
-                ))}
-              </div>
-            </div>
-            {duration > MAX_SOUND_SECONDS && (
-              <p className="mt-1.5 text-xs text-muted">
-                Arraste as alças para escolher até {MAX_SOUND_SECONDS} segundos.
-              </p>
-            )}
+            <span className={label}>Escolha o trecho</span>
+            <SoundTrimmer
+              buf={buf}
+              range={range}
+              setRange={setRange}
+              head={head}
+              playing={head != null}
+              onPlay={play}
+              onStop={() => stopRef.current?.()}
+            />
           </div>
         )}
 

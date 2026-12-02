@@ -29,9 +29,10 @@ export const Perm = {
   SetVoiceStatus: 1 << 26,
   PostNotes: 1 << 27,
   CreatePolls: 1 << 28,
+  ManageEmojis: 1 << 29,
 } as const;
 
-export const ALL_PERMS = (1 << 29) - 1;
+export const ALL_PERMS = (1 << 30) - 1;
 
 /** O que um canal com "quem pode interagir" tira de quem não está na lista (igual ao servidor). */
 export const INTERACT_PERMS =
@@ -114,6 +115,7 @@ export const PERMISSION_GROUPS: { title: string; items: { flag: number; name: st
   {
     title: 'Expressões',
     items: [
+      { flag: Perm.ManageEmojis, name: 'Gerenciar emojis', hint: 'Permite adicionar, renomear e excluir os emojis personalizados do servidor.' },
       { flag: Perm.ManageSoundboard, name: 'Gerenciar efeitos sonoros', hint: 'Permite adicionar, editar e excluir os sons do painel de efeitos sonoros do servidor.' },
     ],
   },

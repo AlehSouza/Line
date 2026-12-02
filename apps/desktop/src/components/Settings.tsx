@@ -506,7 +506,7 @@ function AccountSection() {
         <div className="flex items-center gap-4 py-2.5">
           <div className="min-w-0">
             <div className="font-medium">Encerrar sua conta</div>
-            <div className="text-sm text-muted">Encerre sua conta permanentemente.</div>
+            <div className="text-sm text-muted">Sua conta fica inativa por 15 dias e depois é apagada.</div>
           </div>
           <Button variant="danger" onClick={() => setDanger('delete')} className="ml-auto shrink-0 px-4">
             Excluir conta
@@ -666,11 +666,21 @@ function DangerDialog({ kind, onClose }: { kind: 'deactivate' | 'delete'; onClos
         className="w-full max-w-sm space-y-4 rounded-2xl border border-edge bg-side p-6 shadow-2xl"
       >
         <h3 className="text-xl font-bold">{del ? 'Excluir conta' : 'Desativar conta'}</h3>
-        <p className="text-sm text-soft">
-          {del
-            ? 'Sua conta será apagada para sempre: perfil, amigos e acesso aos servidores. Isso não dá para desfazer.'
-            : 'Você sai de todos os aparelhos e some como offline. Para reativar, é só entrar de novo com sua conta.'}
-        </p>
+        {del ? (
+          <div className="space-y-2 text-sm text-soft">
+            <p>
+              Sua conta fica <span className="font-semibold text-fg">inativa por 15 dias</span> e depois é apagada para sempre: perfil, amigos e
+              acesso aos servidores.
+            </p>
+            <p>Sentiremos sua falta! 💜</p>
+            <p className="rounded-lg border border-edge bg-black/20 px-3 py-2">
+              Mudou de ideia? É só <span className="font-semibold text-fg">entrar de novo</span> com a sua conta dentro desses 15 dias que o pedido é
+              cancelado e tudo volta como estava.
+            </p>
+          </div>
+        ) : (
+          <p className="text-sm text-soft">Você sai de todos os aparelhos e some como offline. Para reativar, é só entrar de novo com sua conta.</p>
+        )}
         {noPassword ? (
           <div className="space-y-2">
             <p className="text-sm text-soft">

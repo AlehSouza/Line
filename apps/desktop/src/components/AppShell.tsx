@@ -1,6 +1,7 @@
 'use client';
 
 import { SavedView } from './Saved';
+import { ScheduleHost } from './Scheduled';
 import { PatchNotesView } from './PatchNotes';
 import { totalMentions } from '@/lib/notify';
 import { useEffect } from 'react';
@@ -9,19 +10,21 @@ import { ensureServerLoaded } from '@/lib/session';
 import { actions, firstTextChannel, useLine } from '@/lib/store';
 import { ChannelSidebar } from './ChannelSidebar';
 import { ChatView, MediaThreadsPanel, ThreadPanel, VoiceRatingGate } from './ChatView';
+import { ForumView } from './Forum';
 import { DiscoverView } from './DiscoverView';
 import { DmSidebar } from './DmSidebar';
 import { FriendRequestsView, FriendsView } from './FriendsView';
 import { MembersDrawer, ServerSidePanel } from './MemberList';
 import { DmSidePanel } from './DmSidePanel';
 import { Modals } from './Modals';
+import { OnboardingHost } from './Onboarding';
 import { ServerRail } from './ServerRail';
 import { UserPanel } from './UserPanel';
 import { cx } from './ui';
 import { IncomingCall, MiniStream, VoiceBar, VoiceStage } from './Voice';
 import { GameBar } from './GameBar';
 import { ActivityChannel } from './Activity';
-import { EventsChannel } from './Events';
+import { EventReminders, EventsChannel } from './Events';
 
 export function AppShell() {
   const view = useLine((s) => s.view);
@@ -78,6 +81,7 @@ export function AppShell() {
     );
   else if (channel?.base === 'activity') main = <ActivityChannel channel={channel} />;
   else if (channel?.base === 'events') main = <EventsChannel channel={channel} />;
+  else if (channel?.type === 'forum') main = <ForumView channel={channel} />;
   else if (channel) main = <ChatView channel={channel} />;
   else main = <EmptyServer />;
 
@@ -113,7 +117,7 @@ export function AppShell() {
           {main}
           <MiniStream viewingChannelId={channel?.id ?? null} />
         </main>
-        {thread && (channel?.type === 'text' || (view.kind === 'home' && view.page === 'patch-notes')) ? (
+        {thread && (channel?.type === 'text' || channel?.type === 'forum' || (view.kind === 'home' && view.page === 'patch-notes')) ? (
           <ThreadPanel thread={thread} />
         ) : mediaThreads && channel?.type === 'text' && mediaThreads.channelId === channel.id ? (
           <MediaThreadsPanel channelId={mediaThreads.channelId} messageIds={mediaThreads.messageIds} />
@@ -124,7 +128,10 @@ export function AppShell() {
       </div>
       {membersOpen && view.kind === 'server' && channel?.type === 'text' && <MembersDrawer serverId={view.serverId} onClose={mobile.closeMembers} />}
       <Modals />
+      <OnboardingHost />
+      <ScheduleHost />
       <IncomingCall />
+      <EventReminders />
     </div>
   );
 }

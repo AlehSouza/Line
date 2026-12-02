@@ -12,8 +12,12 @@ import { confirmDialog } from './Dialogs';
 import { AgentCommands, MusicSettings, SmartReplies } from './AgentSettings';
 import { ServerTagSettings } from './ServerTag';
 import { SoundboardSettings } from './Soundboard';
+import { EmojiSettings } from './ServerEmojis';
+import { StickerSettings } from './Stickers';
+import { ServerStats } from './ServerStats';
+import { OnboardingSettings } from './Onboarding';
 
-type Section = 'overview' | 'tag' | 'roles' | 'members' | 'notes' | 'sounds' | 'music' | 'replies' | 'commands';
+type Section = 'overview' | 'stats' | 'tag' | 'roles' | 'onboarding' | 'members' | 'notes' | 'emojis' | 'sounds' | 'stickers' | 'music' | 'replies' | 'commands';
 
 const ROLE_COLORS = [
   '#1abc9c', '#2ecc71', '#3498db', '#9b59b6', '#e91e63', '#f1c40f', '#e67e22', '#e74c3c', '#95a5a6', '#607d8b',
@@ -41,16 +45,21 @@ export function ServerSettings({ serverId, initial, onClose }: { serverId: strin
   const canServer = hasPerm(perms, Perm.ManageServer);
   const isOwner = useLine((s) => s.me?.id === s.servers[serverId]?.ownerId);
   const canSounds = hasPerm(perms, Perm.ManageSoundboard);
+  const canEmojis = hasPerm(perms, Perm.ManageEmojis);
   const canAgent = hasPerm(perms, Perm.ManageAgent);
   const canRoles = hasPerm(perms, Perm.ManageRoles);
   const canMembers = canRoles || hasPerm(perms, Perm.KickMembers) || hasPerm(perms, Perm.ManageNicknames);
   const nav: { id: Section; label: string; show: boolean }[] = [
     { id: 'overview', label: 'Perfil do servidor', show: canServer },
+    { id: 'stats', label: 'Estatísticas', show: isOwner },
     { id: 'tag', label: 'Tag do servidor', show: canServer },
     { id: 'roles', label: 'Cargos', show: canRoles },
+    { id: 'onboarding', label: 'Boas-vindas', show: canRoles },
     { id: 'members', label: 'Membros', show: canMembers },
     { id: 'notes', label: 'Notas e Atualizações', show: canServer },
+    { id: 'emojis', label: 'Emojis', show: canEmojis },
     { id: 'sounds', label: 'Painel de efeitos sonoros', show: canSounds },
+    { id: 'stickers', label: 'Figurinhas', show: canServer },
     { id: 'music', label: 'Personalizar', show: canAgent },
     { id: 'replies', label: 'Respostas inteligentes', show: canAgent },
     { id: 'commands', label: 'Comandos', show: canAgent },
@@ -80,7 +89,7 @@ export function ServerSettings({ serverId, initial, onClose }: { serverId: strin
           <nav className="flex flex-col gap-0.5">
             {visible.map((n) => (
               <Fragment key={n.id}>
-              {n.id === 'sounds' && <p className="px-3 pt-4 pb-1 text-xs font-bold tracking-wide text-muted uppercase">Expressões</p>}
+              {n.id === visible.find((v) => ['emojis', 'stickers', 'sounds'].includes(v.id))?.id && <p className="px-3 pt-4 pb-1 text-xs font-bold tracking-wide text-muted uppercase">Expressões</p>}
               {n.id === 'music' && <p className="px-3 pt-4 pb-1 text-xs font-bold tracking-wide text-muted uppercase">Agente</p>}
               <button
                 onClick={() => {
@@ -128,14 +137,18 @@ export function ServerSettings({ serverId, initial, onClose }: { serverId: strin
               <ServerOverview serverId={serverId} onClose={onClose} />
             </div>
           )}
+          {section === 'stats' && isOwner && <ServerStats serverId={serverId} />}
           {section === 'tag' && canServer && <ServerTagSettings serverId={serverId} />}
           {section === 'roles' && canRoles && !editing && <RolesList serverId={serverId} onEdit={setEditing} />}
           {section === 'roles' && canRoles && editing && (
             <RoleEditor serverId={serverId} roleId={editing} onSelect={setEditing} onBack={() => setEditing(null)} />
           )}
+          {section === 'onboarding' && canRoles && <OnboardingSettings serverId={serverId} />}
           {section === 'members' && canMembers && <MembersSection serverId={serverId} />}
           {section === 'notes' && canServer && <NotesSettings serverId={serverId} />}
+          {section === 'emojis' && canEmojis && <EmojiSettings serverId={serverId} />}
           {section === 'sounds' && canSounds && <SoundboardSettings serverId={serverId} />}
+          {section === 'stickers' && canServer && <StickerSettings serverId={serverId} />}
           {section === 'music' && canAgent && <MusicSettings serverId={serverId} />}
           {section === 'replies' && canAgent && <SmartReplies serverId={serverId} />}
           {section === 'commands' && canAgent && <AgentCommands serverId={serverId} />}

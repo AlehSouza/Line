@@ -8,6 +8,7 @@ import { mobile } from '@/lib/mobile';
 import { joinVoice, leaveVoice, useVoice } from '@/lib/voice';
 import { openContextMenu, type MenuEntry } from './ContextMenu';
 import { channelIcon, cx, Icons, ListSkeleton } from './ui';
+import { openOnboarding, useOnboardingEnabled } from './Onboarding';
 import { CollapsedVoiceChannel, VoiceChannelMembers } from './Voice';
 import { CallTimer } from './VoiceInvite';
 import { confirmDialog, showError } from './Dialogs';
@@ -63,6 +64,7 @@ export function ChannelSidebar({ serverId }: { serverId: string }) {
     return { categories, byCategory, loose, threads };
   }, [allChannels, allCategories, serverId, suspended]);
 
+  const hasOnboarding = useOnboardingEnabled(serverId);
   if (!server) return null;
   const isOwner = me?.id === server.ownerId;
   // "Gerenciar canais" libera criar/editar/excluir canais e categorias.
@@ -306,6 +308,11 @@ export function ChannelSidebar({ serverId }: { serverId: string }) {
                 close={() => setMenuOpen(false)}
               >
                 Cargos
+              </MenuItem>
+            )}
+            {hasOnboarding && (
+              <MenuItem icon={<Icons.UserCheck size={16} />} onClick={() => openOnboarding(serverId)} close={() => setMenuOpen(false)}>
+                Escolher cargos
               </MenuItem>
             )}
             {canNick && me && (

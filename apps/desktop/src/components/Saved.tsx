@@ -10,7 +10,9 @@ import { actions, dmTitle, useLine } from '@/lib/store';
 import { showError, toast } from './Dialogs';
 import { MobileBack } from './Mobile';
 import { hidden, summary } from './Pins';
-import { Avatar, Icons } from './ui';
+import { RemindersList, ScheduledList } from './Scheduled';
+import { useReminders } from '@/lib/reminders';
+import { Avatar, CountBadge, Icons, cx } from './ui';
 
 /** Salva ou tira a mensagem dos Salvos, com snackbar. */
 export function toggleSaved(message: Pick<Message, 'id'>) {
@@ -37,6 +39,9 @@ export function SavedView() {
   const users = useLine((s) => s.users);
   const me = useLine((s) => s.me);
   const savedKey = Object.keys(saved).sort().join(',');
+  const [tab, setTab] = useState<'saved' | 'reminders' | 'scheduled'>('saved');
+  const dueCount = useReminders((r) => r.reminders.filter((x) => x.fired && !x.seen).length);
+  const scheduledCount = useReminders((r) => r.scheduled.length);
 
   // Recarrega quando algo é salvo/removido (aqui ou em outro aparelho).
   useEffect(() => {
@@ -78,10 +83,33 @@ export function SavedView() {
         <span className="flex shrink-0 items-center gap-2 font-bold">
           <Icons.Bookmark className="text-muted" /> Salvos
         </span>
-        {!!items?.length && <span className="text-sm text-muted">({items.length})</span>}
+        {tab === 'saved' && !!items?.length && <span className="text-sm text-muted">({items.length})</span>}
+        <span className="h-6 w-px shrink-0 bg-edge max-md:hidden" />
+        <nav className="flex min-w-0 items-center gap-1 overflow-x-auto">
+          {(
+            [
+              ['saved', 'Mensagens', 0],
+              ['reminders', 'Lembretes', dueCount],
+              ['scheduled', scheduledCount ? `Agendadas (${scheduledCount})` : 'Agendadas', 0],
+            ] as const
+          ).map(([key, label, badge]) => (
+            <button
+              key={key}
+              onClick={() => setTab(key)}
+              className={cx('flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-sm font-medium', tab === key ? 'bg-hover text-fg' : 'text-soft hover:bg-hover/60 hover:text-fg')}
+            >
+              {label}
+              <CountBadge count={badge} size={16} />
+            </button>
+          ))}
+        </nav>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-3xl space-y-2 p-4">
+          {tab === 'reminders' && <RemindersList />}
+          {tab === 'scheduled' && <ScheduledList />}
+          {tab === 'saved' && (
+          <>
           {items === null && <p className="p-6 text-center text-sm text-muted">Carregando…</p>}
           {items?.length === 0 && (
             <div className="py-16 text-center text-sm text-muted">
@@ -161,6 +189,8 @@ export function SavedView() {
               </div>
             );
           })}
+          </>
+          )}
         </div>
       </div>
     </div>

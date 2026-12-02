@@ -7,7 +7,7 @@ import { hasUnseenPatchNote, markPatchNotesSeen } from '@/lib/patchNotes';
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '@/lib/api';
 import { actions, dmTitle, useLine } from '@/lib/store';
-import { Avatar, CountBadge, cx, Icons } from './ui';
+import { Avatar, CountBadge, cx, Icons, OfficialTag } from './ui';
 import { confirmDialog, showError } from './Dialogs';
 import { useIncomingCount } from './FriendsView';
 import { isChannelMuted, mentionCount } from '@/lib/notify';
@@ -75,9 +75,14 @@ export function DmSidebar() {
             />
           )}
           <span className="min-w-0 flex-1">
-            <span className={cx('block truncate text-[15px]', bold && 'font-semibold')}>
-              {dmTitle(dm, me?.id, users)}
-            </span>
+            {!isGroup && first && (users[first.id] ?? first).official ? (
+              <span className={cx('flex min-w-0 items-center gap-1.5 text-[15px]', bold && 'font-semibold')}>
+                <span className="truncate">{dmTitle(dm, me?.id, users)}</span>
+                <OfficialTag />
+              </span>
+            ) : (
+              <span className={cx('block truncate text-[15px]', bold && 'font-semibold')}>{dmTitle(dm, me?.id, users)}</span>
+            )}
             {isGroup ? (
               <span className="block truncate text-xs text-muted">{dm.recipients?.length} membros</span>
             ) : (

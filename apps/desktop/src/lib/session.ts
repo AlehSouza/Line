@@ -1,14 +1,19 @@
 'use client';
 
 import { loadIgnored } from './ignored';
-import type { ClientToServerEvents, Message, ServerToClientEvents } from '@line/shared';
+import type { ClientToServerEvents, EventReminder, Message, ServerToClientEvents } from '@line/shared';
 import { io, type Socket } from 'socket.io-client';
 import { api, ApiError, configureApi, DEFAULT_SERVER_URL, fileUrl } from './api';
 import { actions, currentChannelId, dmTitle, firstTextChannel, mentionsToText, useLine, type View } from './store';
 import { bindVoiceSocket, syncVoice, unbindVoice } from './voice';
 import { bindMusicSocket, syncMusic } from './music';
+import { bindQuickPollSocket } from './quickPoll';
 import { bindSoundsSocket } from './sounds';
-import { handleIncoming, loadNotifyState, onRemoteAck, pref } from './notify';
+import { bindEmojisSocket } from './customEmojis';
+import { bindStickersSocket } from './stickers';
+import { handleIncoming, loadNotifyState, onRemoteAck, playMessageSound, pref } from './notify';
+import { pushEventReminder } from './eventReminders';
+import { bindScheduledSocket, loadScheduled } from './reminders';
 
 /** Convites de voz (ver components/VoiceInvite) viram um texto legível na notificação. */
 const previewContent = (c: string) =>
@@ -255,6 +260,7 @@ async function bootstrap() {
   loadIgnored();
   void loadNotifyState();
   void loadSaved();
+  void loadScheduled();
   restoreView();
   openSharedProfile();
   openSharedMessage();
@@ -422,7 +428,11 @@ function connectSocket() {
   socket = s;
   bindVoiceSocket(s, useLine.getState().me!.id);
   bindMusicSocket(s);
+  bindQuickPollSocket(s);
   bindSoundsSocket(s);
+  bindEmojisSocket(s);
+  bindStickersSocket(s);
+  bindScheduledSocket(s);
 
   s.on('connect', () => {
     useLine.setState({ connection: 'connected' });
@@ -497,6 +507,7 @@ function connectSocket() {
   // Eventos do canal Eventos: a tela aberta escuta e atualiza a lista.
   s.on('event:update', (e) => window.dispatchEvent(new CustomEvent('line:event', { detail: { event: e } })));
   s.on('event:delete', (d) => window.dispatchEvent(new CustomEvent('line:event', { detail: { deleted: d.id } })));
+  s.on('event:remind', remindEvent);
   s.on('friend:update', (f) => actions.upsertFriend(f));
   s.on('friend:remove', ({ userId }) => actions.removeFriend(userId));
 }
@@ -543,6 +554,7 @@ async function resync() {
   useLine.setState({ loadedServers: {}, messages: {} });
   void loadNotifyState();
   void loadSaved();
+  void loadScheduled();
   const { view } = useLine.getState();
   if (view.kind === 'server') await ensureServerLoaded(view.serverId);
 }
@@ -621,6 +633,34 @@ function notify(message: Message, desktop: boolean) {
     // Sem o som do sistema: o Line toca o próprio (e respeita a opção "Sons").
     const n = new Notification(title, { body, silent: true });
     n.onclick = () => {
+      window.focus();
+      openFromNotification(data);
+    };
+  })();
+}
+
+/** Lembrete de evento (marquei "Vou"): cartão no app, som e, fora do app, notificação. */
+function remindEvent(r: EventReminder) {
+  pushEventReminder(r);
+  const state = useLine.getState();
+  // Ocupado: só o cartão, sem som nem notificação.
+  if (state.me?.status === 'dnd') return;
+  const n = state.notify;
+  if (pref(n, 'sounds')) playMessageSound('mention');
+  if (typeof document !== 'undefined' && document.hasFocus()) return;
+  if (pref(n, 'flash')) window.line?.requestAttention();
+  if (!pref(n, 'desktop')) return;
+  const title = r.kind === 'soon' ? `${r.event.title} começa em 15 minutos` : `${r.event.title} começou`;
+  const body = [r.serverName, r.voiceChannelName ? `Canal de voz: ${r.voiceChannelName}` : r.event.location].filter(Boolean).join(' · ') || 'Evento do servidor';
+  const data = `${r.event.channelId}:${r.event.serverId}`;
+  void (async () => {
+    if (window.line?.notify && window.line.platform === 'win32') {
+      await window.line.notify({ title, body, tag: `evento-${r.event.id}`, data, avatar: null, avatarKey: '', reply: false });
+      return;
+    }
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    const note = new Notification(title, { body, silent: true });
+    note.onclick = () => {
       window.focus();
       openFromNotification(data);
     };
@@ -727,6 +767,9 @@ declare global {
         check: () => Promise<string | null>;
         install: () => Promise<void>;
         run?: () => Promise<void>;
+        /** Só nas versões novas do app. */
+        failed?: () => Promise<string | null>;
+        openLogs?: () => Promise<void>;
       };
       startup?: {
         get: () => Promise<{ enabled: boolean; minimized: boolean } | null>;

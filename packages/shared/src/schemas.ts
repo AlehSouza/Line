@@ -97,7 +97,7 @@ export const channelNameSchema = z
 
 export const createChannelSchema = z.object({
   name: channelNameSchema,
-  type: z.enum(['text', 'voice']).default('text'),
+  type: z.enum(['text', 'voice', 'forum']).default('text'),
   categoryId: z.string().nullable().optional(),
   topic: z.string().max(1024).optional(),
   isPrivate: z.boolean().optional(),
@@ -105,6 +105,8 @@ export const createChannelSchema = z.object({
   memberIds: z.array(z.string()).max(500).optional(),
   /** Cargos que podem ver o canal privado. */
   roleIds: z.array(z.string()).max(250).optional(),
+  /** Canal de voz no modo palco. */
+  stage: z.boolean().optional(),
 });
 
 export const updateChannelSchema = z.object({
@@ -138,6 +140,15 @@ export const updateChannelSchema = z.object({
     .optional(),
   /** Só canal de voz: máximo de pessoas conectadas (0 = sem limite). */
   userLimit: z.number().int().min(0).max(99).optional(),
+  /** Só canal de voz: modo palco. */
+  stage: z.boolean().optional(),
+  /** Só canal fórum: a lista inteira de tags (sem id = tag nova). */
+  forumTags: z
+    .array(z.object({ id: z.string().optional(), name: z.string().trim().min(1).max(24), emoji: z.string().max(16).nullable().optional() }))
+    .max(20)
+    .optional(),
+  /** Só post de fórum: as tags escolhidas. */
+  tagIds: z.array(z.string()).max(5).optional(),
 });
 
 export const createCategorySchema = z.object({

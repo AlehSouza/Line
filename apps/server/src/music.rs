@@ -29,12 +29,15 @@ pub struct Track {
 }
 
 pub struct Session {
+    /// Vazio na chamada privada (conversa sem servidor).
     pub server_id: String,
     pub channel_id: String,
     /// Canal de texto onde o bot anuncia (o do último /play).
     pub text_channel_id: String,
     /// Quem começou a tocar: pode tudo sem votação.
     pub dj_id: String,
+    /// Usuário do agente que toca aqui (o do servidor, ou o das chamadas privadas).
+    pub bot_id: String,
     pub tracks: Vec<Track>,
     pub index: usize,
     pub paused: bool,
@@ -129,6 +132,7 @@ fn state_json(s: &Session, listeners: usize) -> Value {
         "channelId": s.channel_id,
         "textChannelId": s.text_channel_id,
         "djId": s.dj_id,
+        "botId": s.bot_id,
         "tracks": s.tracks,
         "index": s.index,
         "paused": s.paused,
@@ -139,6 +143,18 @@ fn state_json(s: &Session, listeners: usize) -> Value {
     })
 }
 
+/// Na chamada privada o agente não é membro de nenhum servidor: o estado leva o perfil dele junto.
+fn with_dm_bot(q: &Q, mut v: Value) -> Value {
+    let dm = v.get("serverId").and_then(|s| s.as_str()) == Some("");
+    if dm {
+        let bot = v.get("botId").and_then(|b| b.as_str()).and_then(|id| q.public_user(id));
+        if let Some(bot) = bot {
+            v["bot"] = json!(bot);
+        }
+    }
+    v
+}
+
 impl App {
     fn emit_music(&self, q: &Q, channel_id: &str) {
         let n = listeners(self, channel_id).len();
@@ -146,6 +162,7 @@ impl App {
             .sessions
             .get(channel_id)
             .map(|s| state_json(s, n));
+        let state = state.map(|v| with_dm_bot(q, v));
         self.to_channel(
             q,
             channel_id,
@@ -161,7 +178,8 @@ impl App {
             .filter(|c| q.can_access(user_id, c))
             .filter_map(|c| {
                 let n = listeners(self, &c).len();
-                lock(&self.music).sessions.get(&c).map(|s| state_json(s, n))
+                let v = lock(&self.music).sessions.get(&c).map(|s| state_json(s, n));
+                v.map(|v| with_dm_bot(q, v))
             })
             .collect()
     }
@@ -195,6 +213,10 @@ impl App {
 
     /// Bot do servidor; avisa a lista de membros se ele acabou de entrar.
     pub fn music_bot(&self, q: &Q, server_id: &str) -> Option<PublicUser> {
+        // Chamada privada: o agente único das conversas privadas.
+        if server_id.is_empty() {
+            return q.public_user(&q.dm_agent());
+        }
         let (id, joined) = q.music_bot(server_id);
         if joined {
             if let Some(m) = q.member(server_id, &id) {
@@ -570,6 +592,10 @@ fn is_dj(app: &App, q: &Q, channel_id: &str, user_id: &str) -> bool {
         };
         (s.dj_id.clone(), s.server_id.clone())
     };
+    if server.is_empty() {
+        // Chamada privada: quem está na chamada controla a música sem votação.
+        return dj == user_id || listeners(app, channel_id).iter().any(|u| u == user_id);
+    }
     dj == user_id || has(q.permissions(&server, user_id), perms::MANAGE_AGENT)
 }
 
@@ -905,19 +931,32 @@ pub fn play_items(
     }
     let q = app.store.q();
     let text = q.channel(text_channel_id).ok_or("Canal não encontrado")?;
-    let server_id = text
-        .server_id
-        .clone()
-        .ok_or("O bot de música só funciona em servidores")?;
+    // Conversa privada: a música toca na chamada desta mesma conversa.
+    let server_id = text.server_id.clone().unwrap_or_default();
     let voice = lock(&app.voice).get(me).map(|v| v.state.clone());
-    let Some(voice) = voice.filter(|v| v.server_id.as_deref() == Some(server_id.as_str())) else {
-        return Err("Entre em um canal de voz deste servidor para usar o /play".into());
+    let voice = if server_id.is_empty() {
+        let Some(voice) = voice.filter(|v| v.channel_id == text.id) else {
+            return Err("Entre na chamada desta conversa para usar o /play".into());
+        };
+        voice
+    } else {
+        let Some(voice) = voice.filter(|v| v.server_id.as_deref() == Some(server_id.as_str()))
+        else {
+            return Err("Entre em um canal de voz deste servidor para usar o /play".into());
+        };
+        voice
     };
-    app.music_bot(&q, &server_id);
-    let added_by_name = q
-        .member(&server_id, me)
-        .map(|m| m.nickname.unwrap_or(m.user.display_name))
+    let bot_id = app
+        .music_bot(&q, &server_id)
+        .map(|b| b.id)
         .unwrap_or_default();
+    let added_by_name = if server_id.is_empty() {
+        q.public_user(me).map(|u| u.display_name).unwrap_or_default()
+    } else {
+        q.member(&server_id, me)
+            .map(|m| m.nickname.unwrap_or(m.user.display_name))
+            .unwrap_or_default()
+    };
     let count = items.len();
     let title = items[0].title.clone();
     let mut tracks: Vec<Track> = items
@@ -961,6 +1000,7 @@ pub fn play_items(
                     channel_id: voice.channel_id.clone(),
                     text_channel_id: text.id.clone(),
                     dj_id: me.to_string(),
+                    bot_id: bot_id.clone(),
                     tracks,
                     index: 0,
                     paused: false,

@@ -162,25 +162,87 @@ fn updated_marker_path(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
     app.path().app_config_dir().ok().map(|d| d.join("just-updated"))
 }
 
-fn mark_updating(app: &tauri::AppHandle) {
+/// A marca guarda a versão que ia ser instalada: ao abrir, se a versão do app não é essa, o
+/// instalador não terminou (o Line fechou para instalar e a versão nova não entrou).
+fn mark_updating(app: &tauri::AppHandle, version: &str) {
     if let Some(path) = updated_marker_path(app) {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(path, b"1");
+        let _ = std::fs::write(path, version.as_bytes());
     }
 }
 
+/// A instalação falhou no mesmo processo (o app nem chegou a fechar): só apaga a marca.
+fn clear_updated_marker(app: &tauri::AppHandle) {
+    if let Some(path) = updated_marker_path(app) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Versão cuja instalação não terminou (o app abriu de novo na versão antiga). A interface mostra o aviso.
+static UPDATE_FAILED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn failed_update() -> Option<String> {
+    UPDATE_FAILED.lock().ok().and_then(|v| v.clone())
+}
+
 /// Abriu logo depois de uma atualização? Apaga a marca (vale uma vez só) e diz se ela era recente.
+/// Se a marca pede outra versão, a instalação falhou: guarda isso para o aviso.
 fn take_updated_marker(app: &tauri::AppHandle) -> bool {
     let Some(path) = updated_marker_path(app) else { return false };
-    let fresh = std::fs::metadata(&path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.elapsed().ok())
-        .is_some_and(|age| age < std::time::Duration::from_secs(15 * 60));
+    let age = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+    let Some(age) = age else { return false };
+    let target = std::fs::read_to_string(&path).unwrap_or_default().trim().to_string();
     let _ = std::fs::remove_file(&path);
-    fresh
+    let current = app.package_info().version.to_string();
+    let is_version = target.chars().next().is_some_and(|c| c.is_ascii_digit());
+    if is_version && target != current && age < std::time::Duration::from_secs(7 * 24 * 3600) {
+        tracing::error!("a atualização para a versão {target} não terminou de instalar (o app continua na {current})");
+        if let Ok(mut v) = UPDATE_FAILED.lock() {
+            *v = Some(target);
+        }
+    } else if is_version {
+        tracing::info!("atualizado para a versão {current}");
+    }
+    age < std::time::Duration::from_secs(15 * 60)
+}
+
+/// Pasta do registro do app (o mesmo lugar que o Tauri usa para logs).
+fn log_dir() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    #[cfg(windows)]
+    let dir = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("app.line.desktop").join("logs"));
+    #[cfg(target_os = "macos")]
+    let dir = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Logs/app.line.desktop"));
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let dir = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share/app.line.desktop/logs"));
+    dir
+}
+
+/// Registro em arquivo (line.log; passando de 2 MB, o antigo vira line.old.log).
+fn open_log_file() -> Option<std::fs::File> {
+    let dir = log_dir()?;
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join("line.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 2 * 1024 * 1024) {
+        let _ = std::fs::rename(&path, dir.join("line.old.log"));
+    }
+    std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
+}
+
+/// Aviso "a atualização não terminou": devolve a versão uma vez só.
+#[tauri::command]
+fn update_failed() -> Option<String> {
+    UPDATE_FAILED.lock().ok().and_then(|mut v| v.take())
+}
+
+/// Abre a pasta do registro do app (para mandar quando algo der errado).
+#[tauri::command]
+fn open_logs(app: tauri::AppHandle) -> Result<(), String> {
+    let dir = log_dir().ok_or("Pasta do registro indisponível.")?;
+    let _ = std::fs::create_dir_all(&dir);
+    app.opener().open_path(dir.to_string_lossy().to_string(), None::<&str>).map_err(|e| e.to_string())
 }
 
 /// Aberto pelo sistema ao ligar o computador, com "abrir minimizado" ligado?
@@ -271,11 +333,17 @@ async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Nenhuma atualização disponível.".to_string())?;
     // Baixa com tudo aberto (a chamada continua); só sai da chamada na hora de instalar.
-    let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    tracing::info!("baixando a versão {}", update.version);
+    let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| {
+        tracing::error!("falha ao baixar a atualização: {e}");
+        e.to_string()
+    })?;
+    tracing::info!("versão {} baixada ({} bytes), instalando", update.version, bytes.len());
     leave_call_for_update(&app).await;
-    mark_updating(&app);
+    mark_updating(&app, &update.version);
     update.install(bytes).map_err(|e| {
-        let _ = take_updated_marker(&app);
+        tracing::error!("falha ao abrir o instalador: {e}");
+        clear_updated_marker(&app);
         update_failed_rejoin(&app);
         e.to_string()
     })?;
@@ -389,7 +457,7 @@ fn splash_status(splash: &WebviewWindow, text: &str, pct: Option<f64>) {
 /// Procura, baixa e instala a atualização mostrando o andamento na janelinha.
 /// No Windows o instalador fecha o app e abre a versão nova sozinho; aqui só voltamos se
 /// não houver atualização ou se algo falhar (aí o app abre normalmente).
-async fn startup_update(app: &tauri::AppHandle, splash: &WebviewWindow) -> bool {
+async fn startup_update(app: &tauri::AppHandle, splash: &WebviewWindow, retry_failed: bool) -> bool {
     use std::time::Duration;
     use tauri_plugin_updater::UpdaterExt;
     // Versão de desenvolvimento (0.1.0): sem isso ela se "atualiza" para a instalada e fecha.
@@ -416,6 +484,13 @@ async fn startup_update(app: &tauri::AppHandle, splash: &WebviewWindow) -> bool 
             return false;
         }
     };
+    // A última tentativa de instalar esta versão não terminou: ao abrir, não tenta de novo sozinho
+    // (senão o Line fecha toda vez e nunca abre). Abre o app, que mostra o aviso com as opções.
+    if !retry_failed && failed_update().as_deref() == Some(update.version.as_str()) {
+        tracing::warn!("pulando a instalação automática da versão {} (falhou da última vez)", update.version);
+        return false;
+    }
+    tracing::info!("baixando a versão {}", update.version);
     splash_status(splash, &format!("Baixando a versão {}...", update.version), Some(0.0));
     let mut got = 0usize;
     let mut last = -1.0f64;
@@ -439,11 +514,12 @@ async fn startup_update(app: &tauri::AppHandle, splash: &WebviewWindow) -> bool 
         .await;
     let result = match downloaded {
         Ok(bytes) => {
+            tracing::info!("versão {} baixada ({} bytes), instalando", update.version, bytes.len());
             splash_status(splash, "Instalando...", None);
             let _ = splash.show();
             let _ = splash.set_focus();
             leave_call_for_update(app).await;
-            mark_updating(app);
+            mark_updating(app, &update.version);
             update.install(bytes)
         }
         Err(err) => Err(err),
@@ -452,9 +528,9 @@ async fn startup_update(app: &tauri::AppHandle, splash: &WebviewWindow) -> bool 
         // macOS: a versão nova já está no lugar, só reabrir.
         Ok(()) => app.restart(),
         Err(err) => {
-            let _ = take_updated_marker(app);
+            clear_updated_marker(app);
             update_failed_rejoin(app);
-            tracing::warn!("falha ao instalar atualização: {err}");
+            tracing::error!("falha ao atualizar: {err}");
             splash_status(splash, "Não deu para atualizar agora. Abrindo o Line...", Some(-1.0));
             tokio::time::sleep(Duration::from_millis(1500)).await;
         }
@@ -596,7 +672,7 @@ async fn run_update_window(app: tauri::AppHandle) -> Result<(), String> {
             let _ = main.set_focus();
         }
     }
-    if !startup_update(&app, &splash).await {
+    if !startup_update(&app, &splash, true).await {
         let _ = splash.set_focus();
         splash_status(&splash, "Você já está na versão mais nova.", Some(-1.0));
         tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
@@ -917,7 +993,16 @@ fn create_window(app: &tauri::AppHandle) -> tauri::Result<WebviewWindow> {
 }
 
 pub fn run() {
+    use tracing_subscriber::fmt::writer::{BoxMakeWriter, MakeWriterExt};
+    // Registro também em arquivo: sem ele, quando a atualização ou o app falham no PC de alguém,
+    // não sobra nada para entender o que houve.
+    let writer = match open_log_file() {
+        Some(file) => BoxMakeWriter::new(std::io::stderr.and(std::sync::Arc::new(file))),
+        None => BoxMakeWriter::new(std::io::stderr),
+    };
     let _ = tracing_subscriber::fmt()
+        .with_writer(writer)
+        .with_ansi(false)
         .with_env_filter(
             // O webrtc-rs avisa de coisas normais do começo da chamada (SRTP antes do DTLS etc.).
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
@@ -926,6 +1011,11 @@ pub fn run() {
             }),
         )
         .try_init();
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        tracing::error!("o Line travou: {info}");
+        previous_hook(info);
+    }));
 
     let app = tauri::Builder::default()
         // Uma janela só: abrir o Line de novo traz a janela que já existe para frente.
@@ -959,6 +1049,8 @@ pub fn run() {
             window_set_fullscreen,
             window_close,
             update_check,
+            update_failed,
+            open_logs,
             update_install,
             update_run,
             google_login,
@@ -1005,6 +1097,7 @@ pub fn run() {
             ptt::ptt_set
         ])
         .setup(|app| {
+            tracing::info!("Line {} abrindo", app.package_info().version);
             #[cfg(windows)]
             toast::register(include_bytes!("../icons/128x128@2x.png"));
             // A chamada não abaixa o som dos outros apps e aparece como "Line" no mixer de volume do Windows.
@@ -1032,7 +1125,7 @@ pub fn run() {
             if cfg!(any(windows, target_os = "macos")) && !cfg!(debug_assertions) && !from_store() {
                 let splash = create_splash(&handle)?;
                 tauri::async_runtime::spawn(async move {
-                    startup_update(&handle, &splash).await;
+                    startup_update(&handle, &splash, false).await;
                     open_main(&handle);
                     let _ = splash.close();
                 });

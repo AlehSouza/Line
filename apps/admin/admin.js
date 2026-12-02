@@ -52,6 +52,13 @@ function ago(iso) {
   return date(iso, false);
 }
 const banned = (until) => !!until && new Date(until).getTime() > Date.now();
+/** "Pendente de exclusão · faltam X dias" (pedido de excluir conta, apagada de vez em deleteAt). */
+function deletingPill(deleteAt) {
+  if (!deleteAt) return null;
+  const days = Math.max(0, Math.ceil((new Date(deleteAt).getTime() - Date.now()) / 86400000));
+  const left = days === 0 ? 'apaga hoje' : days === 1 ? 'falta 1 dia' : `faltam ${days} dias`;
+  return h('span', { class: 'pill red', title: `Apagada de vez em ${date(deleteAt)}. Se a pessoa entrar de novo antes disso, o pedido é cancelado.` }, `Pendente de exclusão · ${left}`);
+}
 function initials(name) {
   return (name || '?')
     .split(/\s+/)
@@ -111,7 +118,7 @@ function toast(text, err = false) {
 }
 
 /** Confirmação no estilo do Line (sem confirm() do navegador). Devolve os valores dos campos ou null. */
-function ask({ title, message, confirm = 'Confirmar', danger = false, fields = [], wide = false }) {
+function ask({ title, message, confirm = 'Confirmar', danger = false, fields = [], wide = false, preview = null }) {
   return new Promise((resolve) => {
     const box = $('#dialog');
     const inputs = fields.map((f) => {
@@ -137,6 +144,7 @@ function ask({ title, message, confirm = 'Confirmar', danger = false, fields = [
       { class: wide ? 'dialog-card wide' : 'dialog-card' },
       h('h3', {}, title),
       message && h('p', { class: 'muted', style: 'margin:0' }, message),
+      preview,
       fields.map((f, i) => (f.checkbox ? h('label', { class: 'check' }, inputs[i], h('span', {}, f.label, f.hint ? h('small', {}, f.hint) : null)) : h('label', {}, f.label, inputs[i], f.hint ? h('small', { class: 'hint' }, f.hint) : null))),
       h(
         'div',
@@ -277,7 +285,7 @@ function route() {
   if (page === 'servers' && id) return serverPage(decodeURIComponent(id));
   if (page === 'metric' && id) return metricPage(id, Number(params.get('days')) || 30);
   if (page === 'users') return users(params.get('tab') || 'all');
-  const pages = { overview, servers, reports: () => reportsPage('reports'), feedback: () => reportsPage('feedback'), blocklist: blocklistPage, admins, log };
+  const pages = { overview, servers, reports: () => reportsPage('reports'), feedback: () => reportsPage('feedback'), blocklist: blocklistPage, official: officialPage, admins, log };
   (pages[page] || overview)();
 }
 window.addEventListener('hashchange', route);
@@ -813,6 +821,7 @@ function users(initialTab) {
       { id: 'all', label: 'Todos' },
       { id: 'online', label: 'Online' },
       { id: 'banned', label: 'Suspensos' },
+      { id: 'deleting', label: 'Pendentes de exclusão' },
       { id: 'bots', label: 'Bots' },
     ],
     initialTab,
@@ -825,7 +834,7 @@ function users(initialTab) {
         {},
         h('td', {}, who(u)),
         h('td', {}, u.email || h('span', { class: 'muted' }, '—'), u.google ? h('span', { class: 'pill', style: 'margin-left:6px' }, 'Google') : null),
-        h('td', {}, banned(u.bannedUntil) ? h('span', { class: 'pill red' }, 'Suspenso') : null, u.admin ? h('span', { class: 'pill violet' }, 'Admin') : null, u.botServerId ? h('span', { class: 'pill' }, 'Bot') : null, h('span', {}, h('span', { class: `dot ${u.online ? u.presence || 'online' : ''}` }), u.online ? PRESENCE[u.presence] || 'online' : 'offline')),
+        h('td', {}, deletingPill(u.deleteAt), banned(u.bannedUntil) ? h('span', { class: 'pill red' }, 'Suspenso') : null, u.admin ? h('span', { class: 'pill violet' }, 'Admin') : null, u.botServerId ? h('span', { class: 'pill' }, 'Bot') : null, h('span', {}, h('span', { class: `dot ${u.online ? u.presence || 'online' : ''}` }), u.online ? PRESENCE[u.presence] || 'online' : 'offline')),
         h('td', {}, u.lastClient ? h('div', {}, h('div', {}, clientLabel(u.lastClient)), h('div', { class: 'muted small' }, u.online ? 'agora' : ago(u.lastSeen))) : h('span', { class: 'muted' }, '—')),
         h('td', {}, num(u.serverCount)),
         h('td', {}, num(u.messageCount)),
@@ -927,6 +936,76 @@ function reportItem(r, showTarget = false) {
   );
 }
 
+/** Escolhe uma imagem do computador. */
+function pickImage() {
+  return new Promise((resolve) => {
+    const input = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/gif,image/webp' });
+    input.addEventListener('change', () => resolve(input.files?.[0] || null));
+    input.click();
+  });
+}
+
+function imageSize(file) {
+  return new Promise((resolve) => {
+    const img = document.createElement('img');
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      resolve({ w: img.naturalWidth, h: img.naturalHeight });
+      URL.revokeObjectURL(url);
+    };
+    img.onerror = () => {
+      resolve(null);
+      URL.revokeObjectURL(url);
+    };
+    img.src = url;
+  });
+}
+
+/** Envia a imagem como o próprio admin (mesmo envio do app) e devolve o id. */
+async function uploadImage(file) {
+  const dims = await imageSize(file);
+  const res = await fetch(`${LOCAL ? '' : FILES}/api/attachments`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${token}`,
+      'content-type': file.type || 'application/octet-stream',
+      'x-filename': encodeURIComponent(file.name || 'imagem'),
+      ...(dims ? { 'x-width': String(dims.w), 'x-height': String(dims.h) } : {}),
+    },
+    body: file,
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.message || `Erro ${res.status}`);
+  return data.id;
+}
+
+/** Troca a foto de perfil (kind = avatar) ou a capa (kind = banner) da pessoa. */
+async function changeImageFlow(u, kind, after) {
+  const file = await pickImage();
+  if (!file) return;
+  if (!file.type.startsWith('image/') || file.type === 'image/svg+xml') return toast('Escolha uma imagem PNG, JPG, GIF ou WEBP.', true);
+  if (file.size > 10 * 1024 * 1024) return toast('Imagem grande demais (máximo 10 MB).', true);
+  const url = URL.createObjectURL(file);
+  const avatar = kind === 'avatar';
+  const v = await ask({
+    title: avatar ? `Nova foto de ${u.displayName || u.username}` : `Nova capa de ${u.displayName || u.username}`,
+    message: 'A pessoa vê a troca na hora, e fica no Registro.',
+    preview: h('div', { class: avatar ? 'img-preview av-prev' : 'img-preview banner-prev' }, h('img', { src: url, alt: '' })),
+    confirm: 'Usar esta imagem',
+    fields: [
+      { name: 'reason', label: 'Motivo (fica no Registro)', placeholder: 'Ex.: foto anterior ofensiva' },
+      u.official ? null : { name: 'notify', label: 'Avisar a pessoa pela conta oficial do Line', checkbox: true, value: true },
+    ].filter(Boolean),
+  });
+  URL.revokeObjectURL(url);
+  if (!v) return;
+  toast('Enviando a imagem…');
+  await act(async () => {
+    const id = await uploadImage(file);
+    await api('PATCH', `/admin/users/${u.id}/profile`, { [avatar ? 'avatarId' : 'bannerId']: id, reason: v.reason.trim(), notify: !!v.notify });
+  }, avatar ? 'Foto trocada.' : 'Capa trocada.').then((ok) => ok && after?.());
+}
+
 /** Corrige o perfil de quem quebrou as regras. Só manda o que mudou. */
 async function editProfileFlow(u, after) {
   const v = await ask({
@@ -944,10 +1023,11 @@ async function editProfileFlow(u, after) {
       u.bannerUrl ? { name: 'removeBanner', label: 'Tirar a foto de capa', checkbox: true } : null,
       u.nicknames?.length ? { name: 'clearNicknames', label: `Tirar os apelidos (${u.nicknames.map((n) => n.nickname).join(', ')})`, checkbox: true } : null,
       { name: 'reason', label: 'Motivo (fica no Registro)', placeholder: 'Ex.: nome com apologia ao nazismo' },
+      u.official ? null : { name: 'notify', label: 'Avisar a pessoa pela conta oficial do Line', checkbox: true, value: true, hint: 'Ela recebe uma mensagem dizendo o que mudou e o motivo.' },
     ].filter(Boolean),
   });
   if (!v) return;
-  const body = {};
+  const body = { notify: !!v.notify };
   if (v.displayName.trim() !== (u.displayName || '')) body.displayName = v.displayName.trim();
   if (v.username.trim().toLowerCase() !== (u.username || '')) body.username = v.username.trim().toLowerCase();
   if (v.pronouns.trim() !== (u.pronouns || '')) body.pronouns = v.pronouns.trim();
@@ -956,9 +1036,143 @@ async function editProfileFlow(u, after) {
   if (v.removeAvatar) body.removeAvatar = true;
   if (v.removeBanner) body.removeBanner = true;
   if (v.clearNicknames) body.clearNicknames = true;
-  if (!Object.keys(body).length) return toast('Nada mudou.');
+  if (Object.keys(body).length === 1) return toast('Nada mudou.');
   body.reason = v.reason.trim();
   if (await act(() => api('PATCH', `/admin/users/${u.id}/profile`, body), 'Perfil atualizado.')) after?.();
+}
+
+/** Mensagem da conta oficial do Line para uma ou mais pessoas. */
+async function officialMessageFlow(people, after) {
+  const names = people.map((p) => p.displayName || p.username);
+  const v = await ask({
+    title: people.length === 1 ? `Mensagem oficial para ${names[0]}` : `Mensagem oficial para ${people.length} pessoas`,
+    message: 'Chega na conversa privada com a conta oficial do Line, com o selo de oficial. A pessoa só lê: ninguém responde por lá.',
+    confirm: 'Enviar',
+    wide: true,
+    fields: [{ name: 'content', label: 'Mensagem', multiline: true, max: 2000, placeholder: 'Ex.: Olá! Recebemos sua denúncia e já tomamos providências. Obrigado por ajudar a manter o Line seguro.' }],
+  });
+  if (!v) return false;
+  const content = v.content.trim();
+  if (!content) return toast('Escreva a mensagem.', true), false;
+  let res;
+  const okSend = await act(async () => {
+    res = await api('POST', '/admin/official/messages', { userIds: people.map((p) => p.id), content });
+  });
+  if (!okSend) return false;
+  toast(res.skipped ? `Enviada para ${num(res.sent)}. ${num(res.skipped)} não ${res.skipped === 1 ? 'pôde' : 'puderam'} receber (bot ou conta apagada).` : res.sent === 1 ? 'Mensagem enviada.' : `Enviada para ${num(res.sent)} pessoas.`);
+  after?.();
+  return true;
+}
+
+/** Página da conta oficial: quem ela é, mandar mensagem e o que já foi enviado. */
+async function officialPage() {
+  const seq = navSeq;
+  loading();
+  let data;
+  try {
+    data = await api('GET', '/admin/official');
+  } catch {
+    if (alive(seq))
+      render(
+        h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'Conta oficial'))),
+        h('div', { class: 'notice' }, 'A conta oficial do Line aparece quando o servidor for atualizado.'),
+      );
+    return;
+  }
+  if (!alive(seq)) return;
+  const acc = data.user;
+  const chosen = new Map();
+  const chips = h('div', { class: 'chips' });
+  const results = h('div', { class: 'pick-results', hidden: true });
+  const search = h('input', { type: 'search', placeholder: 'Buscar pessoa por nome, @ ou email', autocomplete: 'off' });
+  const text = h('textarea', { rows: 5, maxlength: 2000, placeholder: 'Escreva a mensagem. Ela chega com o selo de oficial e ninguém consegue responder.' });
+  const counter = h('span', { class: 'muted small' }, '0/2000');
+  const send = h('button', { class: 'btn primary' }, 'Enviar');
+  const drawChips = () => {
+    chips.replaceChildren(
+      ...(chosen.size
+        ? [...chosen.values()].map((p) => h('span', { class: 'chip' }, avatar(p.displayName || p.username, p.avatarUrl), p.displayName || p.username, h('button', { class: 'chip-x', title: 'Tirar', onclick: () => (chosen.delete(p.id), drawChips()) }, '×')))
+        : [h('span', { class: 'muted small' }, 'Ninguém escolhido ainda.')]),
+    );
+    send.textContent = chosen.size > 1 ? `Enviar para ${chosen.size} pessoas` : 'Enviar';
+  };
+  let timer;
+  let lookSeq = 0;
+  search.addEventListener('input', () => {
+    clearTimeout(timer);
+    const term = search.value.trim();
+    if (!term) return (results.hidden = true);
+    timer = setTimeout(async () => {
+      const mine = ++lookSeq;
+      const list = await api('GET', `/admin/users?q=${encodeURIComponent(term)}&filter=all&offset=0`).catch(() => []);
+      if (mine !== lookSeq || !alive(seq)) return;
+      const people = list.filter((p) => !p.official && !p.botServerId).slice(0, 8);
+      results.replaceChildren(
+        ...(people.length
+          ? people.map((p) =>
+              h(
+                'button',
+                {
+                  class: 'row-btn',
+                  onclick: () => {
+                    chosen.set(p.id, p);
+                    drawChips();
+                    search.value = '';
+                    results.hidden = true;
+                    search.focus();
+                  },
+                },
+                who(p),
+                h('span', { class: 'muted small' }, chosen.has(p.id) ? 'já escolhida' : 'escolher'),
+              ),
+            )
+          : [h('div', { class: 'empty small' }, 'Ninguém com esse nome.')]),
+      );
+      results.hidden = false;
+    }, 220);
+  });
+  text.addEventListener('input', () => (counter.textContent = `${text.value.length}/2000`));
+  send.addEventListener('click', async () => {
+    const content = text.value.trim();
+    if (!chosen.size) return toast('Escolha pelo menos uma pessoa.', true), search.focus();
+    if (!content) return toast('Escreva a mensagem.', true), text.focus();
+    const n = chosen.size;
+    if (!(await ask({ title: n === 1 ? 'Enviar mensagem oficial' : `Enviar para ${n} pessoas`, message: `“${content.length > 160 ? content.slice(0, 160) + '…' : content}”`, confirm: 'Enviar' }))) return;
+    let res;
+    if (await act(async () => (res = await api('POST', '/admin/official/messages', { userIds: [...chosen.keys()], content })))) {
+      toast(res.skipped ? `Enviada para ${num(res.sent)}. ${num(res.skipped)} não ${res.skipped === 1 ? 'pôde' : 'puderam'} receber.` : res.sent === 1 ? 'Mensagem enviada.' : `Enviada para ${num(res.sent)} pessoas.`);
+      officialPage();
+    }
+  });
+  drawChips();
+  const sent = data.sent || [];
+  render(
+    h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'Conta oficial'), h('span', { class: 'muted' }, 'Mensagens com selo de oficial que chegam na conversa privada da pessoa. Ninguém responde por lá, e nenhum outro usuário pode usar o nome Line.'))),
+    acc
+      ? h(
+          'div',
+          { class: 'card official-card' },
+          h('button', { class: 'row-btn', onclick: () => openUser(acc.id) }, who(acc, `@${acc.username} · ✓ oficial`), h('span', { class: 'muted small' }, 'trocar foto, capa ou bio →')),
+          h('p', { class: 'muted small', style: 'margin:8px 0 0' }, 'Ela também avisa sozinha quando a conta da pessoa muda: perfil editado pelo painel, suspensão e fim da suspensão, senha, email e nome de usuário trocados, servidor suspenso ou removido.'),
+        )
+      : null,
+    h('div', { class: 'card' }, h('h3', {}, 'Nova mensagem'), h('label', { class: 'pick' }, 'Para', search, results), chips, h('label', {}, 'Mensagem', text), h('div', { class: 'send-row' }, counter, send)),
+    h('h2', {}, `Já enviadas (${num(sent.length)}${sent.length === 50 ? '+' : ''})`),
+    h(
+      'div',
+      { class: 'card' },
+      sent.length
+        ? sent.map((m) =>
+            h(
+              'div',
+              { class: 'sent' },
+              h('button', { class: 'row-btn', onclick: () => openUser(m.userId) }, who(m, ago(m.createdAt))),
+              h('p', { class: 'sent-text' }, m.content),
+            ),
+          )
+        : h('div', { class: 'empty' }, 'Nenhuma mensagem enviada ainda.'),
+    ),
+  );
 }
 
 async function userPage(id) {
@@ -980,12 +1194,20 @@ async function userPage(id) {
   const tot = ins?.totals || {};
   const presence = u.online ? PRESENCE[u.presence] || 'online' : 'offline';
 
-  const actions = protectedAccount
+  const actions = u.official
+    ? h(
+        'div',
+        { class: 'actions', style: 'margin:0' },
+        h('button', { class: 'btn primary', onclick: () => go('official') }, 'Mandar mensagem por ela'),
+        h('button', { class: 'btn', onclick: () => editProfileFlow(u, reload) }, 'Editar perfil'),
+      )
+    : protectedAccount
     ? h('p', { class: 'muted small', style: 'margin:0' }, u.admin ? 'Conta de administrador: sem ações de moderação.' : 'Bot de música: é apagado junto com o servidor.')
     : h(
         'div',
         { class: 'actions', style: 'margin:0' },
         h('button', { class: 'btn primary', onclick: () => editProfileFlow(u, reload) }, 'Editar perfil'),
+        h('button', { class: 'btn', onclick: () => officialMessageFlow([u]) }, 'Mensagem oficial'),
         isBanned
           ? h('button', { class: 'btn', onclick: async () => (await act(() => api('DELETE', `/admin/users/${id}/ban`), 'Suspensão removida.')) && reload() }, 'Remover suspensão')
           : h('button', { class: 'btn danger', onclick: () => banFlow(u, reload) }, 'Suspender'),
@@ -1025,11 +1247,22 @@ async function userPage(id) {
   const hero = h(
     'div',
     { class: 'hero', style: `--tint:${u.avatarColor || '#5e3ed2'}` },
-    u.bannerUrl ? h('div', { class: 'hero-band photo' }, h('img', { src: `${FILES}${u.bannerUrl}`, alt: '', onerror: (e) => e.target.remove() })) : h('div', { class: 'hero-band' }),
+    h(
+      'div',
+      { class: u.bannerUrl ? 'hero-band photo' : 'hero-band' },
+      u.bannerUrl ? h('img', { src: `${FILES}${u.bannerUrl}`, alt: '', onerror: (e) => e.target.remove() }) : null,
+      !protectedAccount && h('button', { class: 'img-edit band-edit', onclick: () => changeImageFlow(u, 'banner', reload) }, u.bannerUrl ? 'Trocar capa' : 'Pôr capa'),
+    ),
     h(
       'div',
       { class: 'hero-body' },
-      h('div', { class: 'hero-av' }, avatar(name, u.avatarUrl), h('span', { class: `hero-dot ${u.online ? u.presence || 'online' : 'offline'}`, title: presence })),
+      h(
+        'div',
+        { class: 'hero-av' },
+        avatar(name, u.avatarUrl),
+        !protectedAccount && h('button', { class: 'av-edit', title: 'Trocar foto', onclick: () => changeImageFlow(u, 'avatar', reload) }, 'Trocar'),
+        h('span', { class: `hero-dot ${u.online ? u.presence || 'online' : 'offline'}`, title: presence }),
+      ),
       h(
         'div',
         { class: 'hero-info' },
@@ -1041,9 +1274,11 @@ async function userPage(id) {
           h('span', { class: u.online ? 'pill green' : 'pill' }, presence),
           ins?.sessions?.now?.length ? h('span', { class: 'pill' }, [...new Set(ins.sessions.now.map((c) => `${CLIENT[c.client] || c.client} · ${c.os}`))].join(', ')) : ins?.clients?.length ? h('span', { class: 'pill' }, `visto ${ago(ins.clients[0].lastSeen)}`) : null,
           ins?.call || u.inCall ? h('span', { class: 'pill green' }, ins?.call?.channelName ? `em chamada: ${ins.call.channelName}` : 'em chamada') : null,
+          deletingPill(u.deleteAt),
           isBanned ? h('span', { class: 'pill red' }, `Suspenso até ${date(u.bannedUntil)}`) : null,
           u.admin ? h('span', { class: 'pill violet' }, 'Admin') : null,
           u.botServerId ? h('span', { class: 'pill' }, 'Bot') : null,
+          u.official ? h('span', { class: 'pill violet' }, '✓ Conta oficial') : null,
           u.google ? h('span', { class: 'pill' }, 'Google') : null,
           u.reports?.length ? h('span', { class: 'pill sun' }, `${num(u.reports.length)} ${u.reports.length === 1 ? 'denúncia' : 'denúncias'}`) : null,
         ),
@@ -1434,6 +1669,7 @@ const PAGES = [
   ['metric/calls', 'Chamadas'],
   ['metric/signups', 'Membros novos'],
   ['blocklist', 'Termos proibidos'],
+  ['official', 'Conta oficial'],
   ['admins', 'Administradores'],
   ['log', 'Registro'],
 ];
@@ -1771,7 +2007,7 @@ async function admins() {
 
 // ---------- registro ----------
 
-const ACTIONS = { edit_profile: 'Editou o perfil de', block_term: 'Proibiu o termo', unblock_term: 'Liberou o termo', suspend_server: 'Suspendeu o servidor', unsuspend_server: 'Reativou o servidor', ban: 'Suspendeu', unban: 'Removeu suspensão', logout: 'Derrubou sessões', delete_messages: 'Apagou mensagens de', delete_user: 'Apagou a conta', delete_server: 'Apagou o servidor', delete_message: 'Apagou mensagem', report: 'Mudou denúncia', add_admin: 'Tornou admin', remove_admin: 'Tirou admin de', nsfw_confirm: 'Fixou conteúdo sensível no anexo', nsfw_reject: 'Disse que não é sensível o anexo' };
+const ACTIONS = { official_message: 'Mandou mensagem oficial', edit_profile: 'Editou o perfil de', block_term: 'Proibiu o termo', unblock_term: 'Liberou o termo', suspend_server: 'Suspendeu o servidor', unsuspend_server: 'Reativou o servidor', ban: 'Suspendeu', unban: 'Removeu suspensão', logout: 'Derrubou sessões', delete_messages: 'Apagou mensagens de', delete_user: 'Apagou a conta', delete_server: 'Apagou o servidor', delete_message: 'Apagou mensagem', report: 'Mudou denúncia', add_admin: 'Tornou admin', remove_admin: 'Tirou admin de', nsfw_confirm: 'Fixou conteúdo sensível no anexo', nsfw_reject: 'Disse que não é sensível o anexo' };
 
 async function log() {
   loading();

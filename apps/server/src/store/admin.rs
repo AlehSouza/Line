@@ -537,7 +537,7 @@ impl Q<'_> {
     ) -> Vec<Value> {
         let mut sql = String::from(
             "SELECT u.id, u.username, u.display_name, u.email, u.email_verified, u.avatar_color, u.avatar_id,
-                    u.created_at, u.banned_until, u.ban_reason, u.status, u.bot_server_id,
+                    u.created_at, u.banned_until, u.ban_reason, u.status, u.bot_server_id, u.official, u.delete_at,
                     (u.google_id IS NOT NULL) AS google,
                     (SELECT COUNT(*) FROM members m WHERE m.user_id = u.id) AS server_count,
                     (SELECT COUNT(*) FROM messages m WHERE m.author_id = u.id) AS message_count,
@@ -564,6 +564,7 @@ impl Q<'_> {
                 p.push(Sql::Text(now_iso()));
             }
             "bots" => sql.push_str(" AND u.bot_server_id IS NOT NULL"),
+            "deleting" => sql.push_str(" AND u.delete_at IS NOT NULL"),
             "online" => {
                 if online.is_empty() {
                     return vec![];
@@ -585,7 +586,7 @@ impl Q<'_> {
         let mut user = self
             .rows(
                 "SELECT u.id, u.username, u.display_name, u.email, u.email_verified, u.avatar_color, u.avatar_id, u.banner_id, u.bio,
-                        u.pronouns, u.custom_status, u.status, u.created_at, u.banned_until, u.ban_reason, u.bot_server_id,
+                        u.pronouns, u.custom_status, u.status, u.created_at, u.banned_until, u.ban_reason, u.bot_server_id, u.official, u.delete_at,
                         (u.google_id IS NOT NULL) AS google, (u.password_hash NOT IN ('google', 'deleted')) AS has_password,
                         (SELECT COUNT(*) FROM messages m WHERE m.author_id = u.id) AS message_count,
                         (SELECT COUNT(*) FROM attachments a WHERE a.uploader_id = u.id) AS attachment_count,
@@ -629,6 +630,19 @@ impl Q<'_> {
         Some(user)
     }
 
+    /// Avisos que a conta oficial mandou (os do painel e os automáticos), mais novos primeiro.
+    pub fn official_sent(&self, offset: i64) -> Vec<Value> {
+        self.rows(
+            "SELECT m.id, m.content, m.created_at, u.id AS user_id, u.username, u.display_name, u.avatar_color, u.avatar_id
+             FROM messages m
+             JOIN channel_recipients r ON r.channel_id = m.channel_id AND r.user_id <> m.author_id
+             JOIN users u ON u.id = r.user_id
+             WHERE m.author_id = ? AND m.deleted_at IS NULL
+             ORDER BY m.created_at DESC LIMIT 50 OFFSET ?",
+            vec![Sql::Text(crate::store::OFFICIAL_ID.into()), Sql::Integer(offset.max(0))],
+        )
+    }
+
     /// Mensagens do usuário (id, canal) para apagar e avisar os canais.
     pub fn message_ids_by_author(&self, user_id: &str) -> Vec<(String, String)> {
         let mut st = ok(self
@@ -654,12 +668,49 @@ impl Q<'_> {
         ));
     }
 
+    /// Pedido de "Excluir conta": desativa agora e marca a exclusão para daqui a `days` dias.
+    /// Devolve a data marcada.
+    pub fn schedule_deletion(&self, id: &str, days: i64) -> String {
+        let at = (chrono::Utc::now() + chrono::Duration::days(days))
+            .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string();
+        ok(self.c.execute(
+            "UPDATE users SET deactivated_at = ?, delete_at = ? WHERE id = ?",
+            params![now_iso(), at, id],
+        ));
+        at
+    }
+
+    /// Entrou de novo: reativa a conta e cancela a exclusão marcada.
+    /// true quando havia uma exclusão marcada (a conta foi restaurada).
+    pub fn reactivate(&self, id: &str) -> bool {
+        let pending: Option<String> = ok(self
+            .c
+            .query_row("SELECT delete_at FROM users WHERE id = ?", [id], |r| r.get::<_, Option<String>>(0))
+            .optional())
+        .flatten();
+        ok(self.c.execute(
+            "UPDATE users SET deactivated_at = NULL, delete_at = NULL WHERE id = ?",
+            [id],
+        ));
+        pending.is_some()
+    }
+
+    /// Contas com o prazo de exclusão vencido.
+    pub fn accounts_due_for_deletion(&self) -> Vec<String> {
+        let mut st = ok(self.c.prepare(
+            "SELECT id FROM users WHERE delete_at IS NOT NULL AND delete_at <= ? AND password_hash <> 'deleted'",
+        ));
+        ok(ok(st.query_map([now_iso()], |r| r.get(0))).collect())
+    }
+
     pub fn anonymize_user(&self, id: &str) {
         let short: String = id.chars().rev().take(8).collect();
         ok(self.c.execute(
             "UPDATE users SET username = ?, display_name = 'Conta apagada', password_hash = 'deleted', email = NULL,
                email_verified = 0, google_id = NULL, avatar_id = NULL, banner_id = NULL, bio = '', pronouns = '',
-               thought = NULL, custom_status = NULL, tag_server_id = NULL, banned_until = ?, ban_reason = 'Conta apagada'
+               thought = NULL, custom_status = NULL, tag_server_id = NULL, banned_until = ?, ban_reason = 'Conta apagada',
+               delete_at = NULL
              WHERE id = ?",
             params![format!("apagado_{short}"), BAN_FOREVER, id],
         ));

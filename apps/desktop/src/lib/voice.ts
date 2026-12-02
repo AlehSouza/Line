@@ -19,7 +19,63 @@ import { CameraFx, type CameraEffect } from './cameraFx';
 /** Pode isso no canal de voz (de servidor) atual ou no indicado? DM pode tudo. */
 function voiceCan(flag: number, channelId = getV().channelId): boolean {
   const s = useLine.getState();
+  // Canal palco: na plateia não dá para falar, ligar a câmera nem transmitir (o servidor também barra).
+  if ((flag === Perm.Speak || flag === Perm.Video || flag === Perm.Stream) && channelId && inAudience(channelId)) return false;
   return hasPerm(channelPermsOf(s, channelId, s.me?.id), flag);
+}
+
+// ---------- canal palco ----------
+
+/** É um canal palco? */
+export function isStageChannel(channelId: string | null | undefined): boolean {
+  return !!channelId && !!useLine.getState().channels[channelId]?.stage;
+}
+
+/** Estou na plateia desse canal palco (ou entraria nela)? */
+function inAudience(channelId: string): boolean {
+  if (!isStageChannel(channelId)) return false;
+  const mine = myId ? getV().states[myId] : undefined;
+  return !(mine?.channelId === channelId && mine.onStage);
+}
+
+/** Quem modera o palco: sobe e desce as pessoas (Silenciar membros ou Mover membros). */
+export function canModerateStage(channelId: string | null | undefined): boolean {
+  if (!channelId || !isStageChannel(channelId)) return false;
+  const s = useLine.getState();
+  const p = channelPermsOf(s, channelId, s.me?.id);
+  return hasPerm(p, Perm.MuteMembers) || hasPerm(p, Perm.MoveMembers);
+}
+
+/** Levantar ou abaixar a mão na plateia. */
+export function setHandRaised(raised: boolean) {
+  socket?.emit('voice:stage', { action: raised ? 'raise' : 'lower' });
+}
+
+/** Quem modera: sobe alguém (ou a si mesmo, sem userId) para o palco. */
+export function inviteToStage(userId?: string) {
+  socket?.emit('voice:stage', { action: 'invite', ...(userId ? { userId } : {}) });
+}
+
+/** Desce do palco: eu mesmo (sem userId) ou, para quem modera, outra pessoa. */
+export function removeFromStage(userId?: string) {
+  socket?.emit('voice:stage', { action: 'remove', ...(userId ? { userId } : {}) });
+}
+
+/** Voltei para a plateia: microfone mutado, câmera e tela desligadas. Subi: aviso para ativar o microfone. */
+function onMyStageChange(before: VoiceState | undefined, after: VoiceState | undefined) {
+  const channelId = after?.channelId;
+  if (!channelId || !isStageChannel(channelId) || getV().channelId !== channelId) return;
+  if (after.onStage) {
+    if (before?.channelId === channelId && !before.onStage) {
+      playSfx('userMoved');
+      toast('Você subiu ao palco. Ative o microfone para falar.');
+    }
+    return;
+  }
+  if (!getV().muted) setV({ muted: true });
+  if (getV().camera) void toggleCamera();
+  if (getV().screen) stopScreen();
+  if (before?.channelId === channelId && before.onStage) toast('Você voltou para a plateia.');
 }
 
 type LineSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
@@ -598,6 +654,7 @@ export function bindVoiceSocket(s: LineSocket, userId: string) {
       }
     }
     const prevScreen = getV().states[uid]?.screenStreamId;
+    const prevState = getV().states[uid];
     setV((v) => {
       const states = { ...v.states };
       if (state) states[uid] = state;
@@ -607,7 +664,10 @@ export function bindVoiceSocket(s: LineSocket, userId: string) {
     const nextScreen = getV().states[uid]?.screenStreamId;
     if (uid !== myId && prevScreen !== nextScreen && (isSfuStream(prevScreen) || isSfuStream(nextScreen))) sfuRefresh(uid);
     stopDeadRing();
-    if (uid === myId) return applyMute();
+    if (uid === myId) {
+      onMyStageChange(prevState, state ?? undefined);
+      return applyMute();
+    }
     // Parou de transmitir (ou saiu): na próxima vez, assistir de novo é escolha minha.
     if (!state?.screenStreamId && (getV().watching[uid] || getV().screenThumbs[uid] || getV().screenViewers[uid])) {
       // Só quem assistia ouve o fim da transmissão.
@@ -986,7 +1046,9 @@ export function toggleMute() {
   // Desmutar enquanto ensurdecido também tira o ensurdecer.
   const next = deafened ? { muted: false, deafened: false } : { muted: !muted };
   if (next.muted === false && !voiceCan(Perm.Speak)) {
-    setV({ error: 'Você não tem permissão para falar neste canal.' });
+    const here = getV().channelId;
+    if (here && inAudience(here)) toast('Você está na plateia. Levante a mão para pedir para falar.');
+    else setV({ error: 'Você não tem permissão para falar neste canal.' });
     if (!deafened) return;
     next.muted = true;
   }
@@ -1012,7 +1074,9 @@ export function toggleDeafen() {
 function applyMute() {
   const { muted, deafened, states, inputMode, pttDown } = getV();
   const forced = myId ? states[myId] : undefined;
-  const silent = muted || deafened || !!forced?.serverMuted || !!forced?.serverDeafened || (inputMode === 'ptt' && !pttDown);
+  // Na plateia do canal palco o microfone fica fechado.
+  const audience = !!forced?.channelId && isStageChannel(forced.channelId) && !forced.onStage;
+  const silent = muted || deafened || audience || !!forced?.serverMuted || !!forced?.serverDeafened || (inputMode === 'ptt' && !pttDown);
   // No teste do microfone nada é enviado.
   rawMic?.getAudioTracks().forEach((t) => (t.enabled = !silent));
   mic?.getAudioTracks().forEach((t) => (t.enabled = !silent && !micTesting));
@@ -1699,7 +1763,9 @@ export async function toggleCamera() {
     return;
   }
   if (!voiceCan(Perm.Video)) {
-    setV({ error: 'Você não tem permissão para usar vídeo neste canal.' });
+    const here = getV().channelId;
+    if (here && inAudience(here)) toast('Na plateia a câmera fica desligada. Levante a mão para subir ao palco.');
+    else setV({ error: 'Você não tem permissão para usar vídeo neste canal.' });
     return;
   }
   cameraOpening = true;
@@ -1804,7 +1870,12 @@ export async function toggleScreen(source?: { id: string; audio: boolean }): Pro
     stopScreen();
     return null;
   }
-  if (!voiceCan(Perm.Stream)) return 'Você não tem permissão para transmitir neste canal.';
+  if (!voiceCan(Perm.Stream)) {
+    const here = getV().channelId;
+    return here && inAudience(here)
+      ? 'Na plateia não dá para transmitir. Levante a mão para subir ao palco.'
+      : 'Você não tem permissão para transmitir neste canal.';
+  }
   const gen = ++screenGen;
   try {
     const opened = await openScreen(source, gen);

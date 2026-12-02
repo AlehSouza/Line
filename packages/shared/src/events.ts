@@ -8,12 +8,15 @@ import type {
   Presence,
   Role,
   PublicUser,
+  Reminder,
+  ScheduledMessage,
   SelfUser,
   Server,
   ServerEvent,
   VoiceSignal,
   VoiceState,
   MusicState,
+  QuickPoll,
 } from './types';
 
 /** Eventos que o servidor envia para o cliente via WebSocket (Socket.IO). */
@@ -41,6 +44,16 @@ export interface ServerToClientEvents {
   'notify:settings': (settings: NotifySettings) => void;
   /** Mensagem salva/removida dos Salvos (em qualquer aparelho meu). */
   'saved:update': (p: { messageId: string; saved: boolean }) => void;
+  /** Mensagem agendada criada/alterada (item) ou enviada/cancelada (removed), em qualquer aparelho meu. */
+  'scheduled:update': (p: { item?: ScheduledMessage; removed?: string }) => void;
+  /** A agendada venceu mas não deu para enviar (perdeu acesso, bloqueio...). */
+  'scheduled:failed': (p: { item: ScheduledMessage; reason: string }) => void;
+  /** Lembrete criado/adiado (item) ou concluído (removed). */
+  'reminder:update': (p: { item?: Reminder; removed?: string }) => void;
+  /** Chegou a hora de um lembrete. */
+  'reminder:fire': (reminder: Reminder) => void;
+  /** Lembretes vistos em outro aparelho. */
+  'reminder:seen': (p: { ids: string[] }) => void;
   /** Canal marcado como lido (em qualquer aparelho meu). */
   'read:ack': (p: { channelId: string; messageId: string }) => void;
   'server:create': (server: Server) => void;
@@ -60,6 +73,8 @@ export interface ServerToClientEvents {
   'category:delete': (payload: { id: string; serverId: string }) => void;
   'event:update': (event: ServerEvent) => void;
   'event:delete': (payload: { id: string; channelId: string }) => void;
+  /** Lembrete para quem marcou "Vou": 15 minutos antes ('soon') e na hora ('start'). */
+  'event:remind': (payload: EventReminder) => void;
   'friend:update': (friend: Friend) => void;
   'friend:remove': (payload: { userId: string }) => void;
   /** Todos os estados de voz que você pode ver (enviado ao conectar). */
@@ -85,15 +100,30 @@ export interface ServerToClientEvents {
   }) => void;
   /** Os sons do painel de efeitos sonoros de um servidor mudaram. */
   'sounds:update': (payload: { serverId: string }) => void;
+  /** Os emojis personalizados de um servidor mudaram. */
+  'emojis:update': (payload: { serverId: string }) => void;
+  'stickers:update': (payload: { serverId: string }) => void;
   /** Bot de música: estado de cada canal de voz que você vê (ao conectar). */
   'music:snapshot': (states: MusicState[]) => void;
   /** Estado do bot de música de um canal mudou (null = parou). */
   'music:state': (payload: { channelId: string; state: MusicState | null }) => void;
+  /** Enquetes rápidas das chamadas que você vê (ao conectar). */
+  'voicepoll:snapshot': (polls: QuickPoll[]) => void;
+  /** Enquete rápida de uma chamada mudou (null = sumiu, ex.: a chamada esvaziou). */
+  'voicepoll:state': (payload: { channelId: string; poll: QuickPoll | null }) => void;
 }
 
 export type VoiceJoinResult = { ok: true; peers: VoiceState[] } | { ok: false; error: string };
 
 /** Eventos que o cliente envia para o servidor. */
+export interface EventReminder {
+  kind: 'soon' | 'start';
+  event: ServerEvent;
+  serverName: string;
+  voiceChannelName: string | null;
+  at: string;
+}
+
 export interface ClientToServerEvents {
   'typing:start': (payload: { channelId: string }) => void;
   'news:watch': (payload: { channelId: string }) => void;
@@ -114,12 +144,26 @@ export interface ClientToServerEvents {
   'voice:sound': (payload: { soundId: string }) => void;
   /** Recusa a ligação de uma conversa no privado (quem liga para de chamar). */
   'voice:decline': (payload: { channelId: string }) => void;
+  /**
+   * Canal palco: levantar/abaixar a mão (eu), subir alguém ao palco (quem modera) ou descer do palco
+   * (eu mesmo, ou quem modera). Sem userId vale para mim.
+   */
+  'voice:stage': (payload: { action: 'raise' | 'lower' | 'invite' | 'remove'; userId?: string }) => void;
   'voice:sync': (ack: (res: { states: VoiceState[]; statuses: Record<string, string> }) => void) => void;
   /** Controles do bot de música: quem deu o /play manda direto, os outros votam. */
   'music:control': (payload: MusicControl) => void;
   /** O player de quem está ouvindo avisa que a faixa acabou, deu erro ou qual a duração. */
   'music:report': (payload: { channelId: string; uid: string; kind: 'ended' | 'error' | 'duration'; duration?: number }) => void;
   'music:sync': (ack: (states: MusicState[]) => void) => void;
+  /** Lança uma enquete rápida na chamada em que você está. */
+  'voicepoll:start': (
+    payload: { question: string; options: string[]; seconds: number },
+    ack: (res: { ok: true } | { ok: false; error: string }) => void,
+  ) => void;
+  /** Vota (de novo na mesma opção tira o voto). */
+  'voicepoll:vote': (payload: { pollId: string; option: number }) => void;
+  /** Quem lançou encerra antes do tempo. */
+  'voicepoll:end': (payload: { pollId: string }) => void;
 }
 
 export type MusicControl =

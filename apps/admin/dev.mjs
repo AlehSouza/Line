@@ -10,7 +10,7 @@ const ROOT = fileURLToPath(new URL('.', import.meta.url));
 const PORT = Number(process.env.PORT) || 3100;
 const API = process.env.LINE_API || 'https://useline.tech';
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml' };
-const PASS = ['authorization', 'content-type', 'cookie', 'user-agent', 'accept'];
+const PASS = ['authorization', 'content-type', 'cookie', 'user-agent', 'accept', 'x-filename', 'x-width', 'x-height'];
 
 createServer(async (req, res) => {
   try {

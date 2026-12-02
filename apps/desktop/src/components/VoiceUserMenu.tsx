@@ -12,8 +12,10 @@ import {
 import { api } from "@/lib/api";
 import { actions, permsOf, useLine } from "@/lib/store";
 import {
+  inviteToStage,
   joinVoice,
   moderateVoice,
+  removeFromStage,
   setScreenVolume,
   setWatching,
   setUserVolume,
@@ -453,6 +455,22 @@ export function VoiceUserMenu({
         <>
           <Sep />
           {viewOptions}
+        </>
+      )}
+
+      {/* Canal palco: quem modera sobe e desce as pessoas; quem está no palco pode descer sozinho. */}
+      {!isBot && inSameCall && channel?.stage && state && (state.onStage ? isMe || canModerate : canModerate) && (
+        <>
+          <Sep />
+          {state.onStage ? (
+            <Item onClick={run(() => removeFromStage(isMe ? undefined : userId))}>
+              {isMe ? "Descer do palco" : "Mover para a plateia"}
+            </Item>
+          ) : (
+            <Item onClick={run(() => inviteToStage(isMe ? undefined : userId))}>
+              {isMe ? "Subir ao palco" : state.handRaisedAt ? "Aceitar pedido para falar" : "Convidar para o palco"}
+            </Item>
+          )}
         </>
       )}
 

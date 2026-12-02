@@ -2,6 +2,7 @@
 //!
 //! Usado de dois jeitos: como binário (`line-server`) e embutido no app desktop (Tauri),
 //! que sobe o servidor junto com a janela.
+pub mod account_deletion;
 pub mod activity;
 pub mod admin;
 pub mod auth;
@@ -10,7 +11,9 @@ pub mod clients;
 pub mod captcha;
 pub mod db;
 pub mod embeds;
+pub mod emojis;
 pub mod errors;
+pub mod event_reminders;
 pub mod forward;
 pub mod gateway;
 pub mod gifs;
@@ -21,14 +24,19 @@ pub mod mail;
 pub mod model;
 pub mod music;
 pub mod notify;
+pub mod official;
 pub mod perms;
 pub mod presence;
+pub mod quick_poll;
 pub mod preview;
 pub mod patch_notes;
 pub mod profile;
 pub mod routes;
 pub mod saved;
+pub mod server_stats;
+pub mod scheduled;
 pub mod sfu;
+pub mod stickers;
 pub mod store;
 pub mod today;
 pub mod validate;
@@ -57,6 +65,8 @@ pub struct App {
     pub voice: Mutex<voice::VoiceRegistry>,
     /// Bot de música: fila e estado de cada canal de voz.
     pub music: Mutex<music::MusicRegistry>,
+    /// Enquetes rápidas das chamadas.
+    pub quick_polls: Mutex<quick_poll::QuickPollRegistry>,
     /// Onde ficam os arquivos enviados no chat.
     pub uploads_dir: PathBuf,
     /// Interface web servida na raiz (para usar o Line pelo navegador).
@@ -259,6 +269,20 @@ pub async fn start(config: Config) -> std::io::Result<RunningServer> {
             app.expire_statuses();
         }
     });
+    // Lembrete dos eventos para quem marcou "Vou".
+    event_reminders::spawn(&app);
+    // Contas com pedido de exclusão: apaga de vez depois de 15 dias.
+    account_deletion::spawn(&app);
+    // Mensagens agendadas e lembretes: a cada 10 s manda/avisa o que já venceu.
+    let weak_scheduled = Arc::downgrade(&app);
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(10));
+        loop {
+            tick.tick().await;
+            let Some(app) = weak_scheduled.upgrade() else { break };
+            app.run_scheduled();
+        }
+    });
     drop(app);
 
     let (tx, rx) = oneshot::channel::<()>();
@@ -310,6 +334,7 @@ pub fn build(
         io: io.clone(),
         voice: Mutex::new(voice::VoiceRegistry::default()),
         music: Mutex::new(music::MusicRegistry::default()),
+        quick_polls: Mutex::new(quick_poll::QuickPollRegistry::default()),
         uploads_dir,
         web,
         turn,

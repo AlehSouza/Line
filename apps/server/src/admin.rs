@@ -92,6 +92,8 @@ pub fn router() -> Router<Arc<App>> {
             axum::routing::put(set_attachment_nsfw),
         )
         .route("/admin/log", get(log))
+        .route("/admin/official", get(official))
+        .route("/admin/official/messages", post(official_send))
         .route("/reports", post(create_report))
 }
 
@@ -447,6 +449,9 @@ struct ProfileEdit {
     pronouns: Option<String>,
     /// "" tira o status.
     custom_status: Option<String>,
+    /// Imagem enviada pelo próprio admin (POST /api/attachments) para virar a foto ou a capa.
+    avatar_id: Option<String>,
+    banner_id: Option<String>,
     #[serde(default)]
     remove_avatar: bool,
     #[serde(default)]
@@ -455,13 +460,22 @@ struct ProfileEdit {
     clear_nicknames: bool,
     #[serde(default)]
     reason: String,
+    /// Avisa a pessoa pela conta oficial do Line (padrão: sim).
+    #[serde(default = "yes")]
+    notify: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// O admin corrige o perfil de quem quebrou as regras: nomes, bio, status, foto e capa, apelidos.
 async fn edit_profile(State(app): S, Admin(me): Admin, Path(id): Path<String>, b: Bytes) -> Res {
     let input: ProfileEdit =
         serde_json::from_slice(&b).map_err(|_| crate::errors::bad_request("Dados inválidos"))?;
-    target_user(&app, &me, &id)?;
+    if id != crate::store::OFFICIAL_ID {
+        target_user(&app, &me, &id)?;
+    }
     let display_name = match input.display_name.as_deref().map(str::trim) {
         Some("") => return Err(validation("O nome de exibição não pode ficar vazio")),
         Some(n) => Some(clip(n, 32)),
@@ -475,6 +489,11 @@ async fn edit_profile(State(app): S, Admin(me): Admin, Path(id): Path<String>, b
     let mut changed: Vec<&str> = vec![];
     let q = app.store.q();
     let before = q.public_user(&id).ok_or_else(|| not_found("Usuário"))?;
+    for img in [&input.avatar_id, &input.banner_id].into_iter().flatten() {
+        if !q.own_image(&me, img) {
+            return Err(crate::errors::bad_request("Imagem inválida"));
+        }
+    }
     if let Some(name) = &username {
         if q.user_by_username(name).is_some_and(|u| u.id != id) {
             return Err(crate::errors::conflict("Esse nome de usuário já está em uso"));
@@ -492,8 +511,14 @@ async fn edit_profile(State(app): S, Admin(me): Admin, Path(id): Path<String>, b
             .custom_status
             .as_deref()
             .map(|t| Some(clip(t, 128)).filter(|t| !t.is_empty())),
-        avatar_id: input.remove_avatar.then_some(None),
-        banner_id: input.remove_banner.then_some(None),
+        avatar_id: match &input.avatar_id {
+            Some(img) => Some(Some(img.clone())),
+            None => input.remove_avatar.then_some(None),
+        },
+        banner_id: match &input.banner_id {
+            Some(img) => Some(Some(img.clone())),
+            None => input.remove_banner.then_some(None),
+        },
         ..Default::default()
     };
     if display_name.is_some() {
@@ -508,10 +533,14 @@ async fn edit_profile(State(app): S, Admin(me): Admin, Path(id): Path<String>, b
     if input.custom_status.is_some() {
         changed.push("status");
     }
-    if input.remove_avatar {
+    if input.avatar_id.is_some() {
+        changed.push("foto nova");
+    } else if input.remove_avatar {
         changed.push("foto");
     }
-    if input.remove_banner {
+    if input.banner_id.is_some() {
+        changed.push("capa nova");
+    } else if input.remove_banner {
         changed.push("capa");
     }
     let user = q.update_user(&id, patch);
@@ -540,6 +569,29 @@ async fn edit_profile(State(app): S, Admin(me): Admin, Path(id): Path<String>, b
             if reason.is_empty() { String::new() } else { format!(" · {reason}") }
         ),
     );
+    if input.notify && !changed.is_empty() {
+        let what: Vec<&str> = changed
+            .iter()
+            .map(|c| match *c {
+                "@" => "nome de usuário",
+                "nome" => "nome exibido",
+                "status" => "status personalizado",
+                "foto nova" | "foto" => "foto de perfil",
+                "capa nova" | "capa" => "capa do perfil",
+                "apelidos" => "apelidos nos servidores",
+                other => other,
+            })
+            .collect();
+        let mut text = format!(
+            "Olá! A equipe do Line alterou o seu perfil porque algo nele não seguia as regras da comunidade.\n\nO que mudou: {}.",
+            what.join(", ")
+        );
+        if !reason.is_empty() {
+            text.push_str(&format!("\nMotivo: {reason}"));
+        }
+        text.push_str("\n\nSe achar que foi um engano, fale com a gente pelo Reportar, no menu do app.");
+        app.official_say(&q, &id, &text);
+    }
     drop(q);
     sweep_after_edit(&app);
     ok(json!({ "ok": true }))
@@ -651,7 +703,21 @@ fn target_user(app: &App, me: &str, id: &str) -> ApiResult<()> {
     if row.bot_server_id.is_some() {
         return Err(bad_request("Essa conta é um bot de música"));
     }
+    if row.official {
+        return Err(bad_request("Essa é a conta oficial do Line"));
+    }
     Ok(())
+}
+
+/// Data e hora de Brasília para os avisos (ex.: 05/12/2026 às 14:30).
+fn br_date(iso: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(iso)
+        .map(|d| {
+            d.with_timezone(&chrono::FixedOffset::west_opt(3 * 3600).unwrap())
+                .format("%d/%m/%Y às %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|_| iso.to_string())
 }
 
 /// Tira a pessoa de tudo que está aberto agora: voz, conexões em tempo real e sessões.
@@ -697,6 +763,18 @@ async fn ban_user(State(app): S, Admin(me): Admin, Path(id): Path<String>, b: By
             format!("até {until}")
         };
         q.log_admin(&me, "ban", &id, &format!("{label}; {reason}"));
+        let mut text = if until == BAN_FOREVER {
+            "Sua conta no Line foi suspensa de forma permanente por não seguir as regras da comunidade.".to_string()
+        } else {
+            format!(
+                "Sua conta no Line foi suspensa até {} (horário de Brasília) por não seguir as regras da comunidade.",
+                br_date(&until)
+            )
+        };
+        if !reason.is_empty() {
+            text.push_str(&format!("\nMotivo: {reason}"));
+        }
+        app.official_say(&q, &id, &text);
     }
     kick_out(&app, &id);
     ok(json!({ "bannedUntil": until }))
@@ -707,6 +785,11 @@ async fn unban_user(State(app): S, Admin(me): Admin, Path(id): Path<String>) -> 
     q.user_row(&id).ok_or_else(|| not_found("Usuário"))?;
     q.set_ban(&id, None, "");
     q.log_admin(&me, "unban", &id, "");
+    app.official_say(
+        &q,
+        &id,
+        "Sua suspensão terminou e a sua conta já pode ser usada normalmente. Que bom ter você de volta! Lembre-se de seguir as regras da comunidade.",
+    );
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -834,6 +917,11 @@ async fn delete_server(State(app): S, Admin(me): Admin, Path(id): Path<String>) 
     app.close_server_room(&server.id);
     q.delete_server(&server.id);
     q.log_admin(&me, "delete_server", &server.id, &server.name);
+    app.official_say(
+        &q,
+        &server.owner_id,
+        &format!("O seu servidor \"{}\" foi removido pela equipe do Line por não seguir as regras da comunidade.", server.name),
+    );
     drop(q);
     app.sweep_uploads();
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -852,6 +940,11 @@ async fn suspend_server(State(app): S, Admin(me): Admin, Path(id): Path<String>)
     );
     q.set_server_suspended(&server.id, true);
     q.log_admin(&me, "suspend_server", &server.id, &server.name);
+    app.official_say(
+        &q,
+        &server.owner_id,
+        &format!("O seu servidor \"{}\" foi suspenso pela equipe do Line. Enquanto isso, ninguém consegue mandar mensagens nem entrar na voz dele.", server.name),
+    );
     if let Some(s) = q.server(&server.id) {
         app.server_updated(&q, &s);
     }
@@ -863,6 +956,11 @@ async fn unsuspend_server(State(app): S, Admin(me): Admin, Path(id): Path<String
     let server = q.server(&id).ok_or_else(|| not_found("Servidor"))?;
     q.set_server_suspended(&server.id, false);
     q.log_admin(&me, "unsuspend_server", &server.id, &server.name);
+    app.official_say(
+        &q,
+        &server.owner_id,
+        &format!("A suspensão do seu servidor \"{}\" terminou. Ele já funciona normalmente de novo.", server.name),
+    );
     if let Some(s) = q.server(&server.id) {
         app.server_updated(&q, &s);
     }
@@ -957,6 +1055,65 @@ async fn set_attachment_nsfw(
 
 async fn log(State(app): S, Admin(_): Admin, Query(qs): Query<HashMap<String, String>>) -> Res {
     ok(app.store.q().admin_log(qs_offset(&qs)))
+}
+
+// ---------- conta oficial do Line ----------
+
+/// A conta oficial e os avisos que ela já mandou.
+async fn official(State(app): S, Admin(_): Admin, Query(qs): Query<HashMap<String, String>>) -> Res {
+    let q = app.store.q();
+    ok(json!({
+        "user": q.admin_user(crate::store::OFFICIAL_ID),
+        "sent": q.official_sent(qs_offset(&qs)),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OfficialInput {
+    user_ids: Vec<String>,
+    content: String,
+}
+
+/// Manda uma mensagem da conta oficial na conversa de cada pessoa (até 200 de uma vez).
+async fn official_send(State(app): S, Admin(me): Admin, b: Bytes) -> Res {
+    let input: OfficialInput =
+        serde_json::from_slice(&b).map_err(|_| bad_request("Dados inválidos"))?;
+    let content = input.content.trim();
+    if content.is_empty() {
+        return Err(validation("Escreva a mensagem"));
+    }
+    if content.chars().count() > 2000 {
+        return Err(validation("A mensagem pode ter no máximo 2000 caracteres"));
+    }
+    let mut ids: Vec<String> = vec![];
+    for id in input.user_ids {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    if ids.is_empty() {
+        return Err(validation("Escolha pelo menos uma pessoa"));
+    }
+    if ids.len() > 200 {
+        return Err(validation("Dá para mandar para até 200 pessoas de uma vez"));
+    }
+    let q = app.store.q();
+    let mut sent = 0;
+    for id in &ids {
+        if app.official_say(&q, id, content) {
+            sent += 1;
+        }
+    }
+    let preview: String = content.chars().take(120).collect();
+    let target = if ids.len() == 1 { ids[0].clone() } else { String::new() };
+    q.log_admin(
+        &me,
+        "official_message",
+        &target,
+        &format!("{sent} pessoa{} · {preview}", if sent == 1 { "" } else { "s" }),
+    );
+    ok(json!({ "sent": sent, "skipped": ids.len() - sent }))
 }
 
 // ---------- envio pelo app ----------

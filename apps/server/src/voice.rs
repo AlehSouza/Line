@@ -18,6 +18,10 @@ pub struct VoiceState {
     pub server_muted: bool,
     pub server_deafened: bool,
     pub joined_at: String,
+    /// Canal palco: está no palco (fala). Fora dele fica na plateia, só ouvindo.
+    pub on_stage: bool,
+    /// Canal palco: quando levantou a mão para falar (None = mão abaixada).
+    pub hand_raised_at: Option<String>,
 }
 
 #[derive(Clone)]
@@ -101,6 +105,8 @@ impl VoiceRegistry {
             server_muted: false,
             server_deafened: false,
             joined_at: now_iso(),
+            on_stage: false,
+            hand_raised_at: None,
         };
         self.by_user.insert(
             user_id.to_string(),
@@ -146,6 +152,54 @@ impl VoiceRegistry {
             s.server_deafened = d;
         }
         Some(s.clone())
+    }
+
+    /// Canal palco: sobe (true) ou desce (false) do palco. Descer muta e desliga câmera e tela.
+    /// Em qualquer caso a mão abaixa.
+    pub fn set_on_stage(&mut self, user_id: &str, on: bool) -> Option<VoiceState> {
+        let s = &mut self.by_user.get_mut(user_id)?.state;
+        s.on_stage = on;
+        s.hand_raised_at = None;
+        if !on {
+            s.muted = true;
+            s.camera_stream_id = None;
+            s.screen_stream_id = None;
+        }
+        Some(s.clone())
+    }
+
+    /// Canal palco: levanta ou abaixa a mão (só quem está na plateia levanta).
+    pub fn set_hand(&mut self, user_id: &str, raised: bool) -> Option<VoiceState> {
+        let s = &mut self.by_user.get_mut(user_id)?.state;
+        if raised && s.on_stage {
+            return None;
+        }
+        if raised == s.hand_raised_at.is_some() {
+            return None;
+        }
+        s.hand_raised_at = raised.then(now_iso);
+        Some(s.clone())
+    }
+
+    /// O canal virou palco (`stage` = true) ou deixou de ser: todo mundo nele recomeça na plateia
+    /// (mutado, sem câmera e sem tela) ou fica livre. Devolve os estados que mudaram.
+    pub fn reset_stage(&mut self, channel_id: &str, stage: bool) -> Vec<VoiceState> {
+        let mut out = Vec::new();
+        for e in self.by_user.values_mut() {
+            let s = &mut e.state;
+            if s.channel_id != channel_id {
+                continue;
+            }
+            s.on_stage = false;
+            s.hand_raised_at = None;
+            if stage {
+                s.muted = true;
+                s.camera_stream_id = None;
+                s.screen_stream_id = None;
+            }
+            out.push(s.clone());
+        }
+        out
     }
 
     pub fn leave(&mut self, user_id: &str) -> Option<(VoiceState, bool)> {

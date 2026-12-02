@@ -3,7 +3,7 @@
 import type { BotAudio, ClientToServerEvents, MusicControl, MusicState, ServerToClientEvents } from '@line/shared';
 import type { Socket } from 'socket.io-client';
 import { create } from 'zustand';
-import { useLine } from './store';
+import { actions, useLine } from './store';
 import { useVoice } from './voice';
 
 // Bot de música ("ouvir junto"): o servidor guarda a fila e a posição; cada app toca o player
@@ -40,13 +40,21 @@ export const useMusic = create<{ states: Record<string, LiveMusic>; volume: numb
 
 let socket: LineSocket | null = null;
 
+/** Na chamada privada o perfil do agente vem junto com o estado da música. */
+function keepBots(list: (MusicState | null)[]) {
+  const bots = list.flatMap((m) => (m?.bot ? [m.bot] : []));
+  if (bots.length) actions.upsertUsers(bots);
+}
+
 export function bindMusicSocket(s: LineSocket) {
   socket = s;
   s.on('music:snapshot', (list) => {
     const now = Date.now();
+    keepBots(list);
     useMusic.setState({ states: Object.fromEntries(list.map((m) => [m.channelId, { ...m, receivedAt: now }])) });
   });
   s.on('music:state', ({ channelId, state }) => {
+    keepBots([state]);
     useMusic.setState((m) => {
       const states = { ...m.states };
       if (state) states[channelId] = { ...state, receivedAt: Date.now() };
@@ -62,6 +70,7 @@ export async function syncMusic() {
   if (!s?.connected) return;
   const list = await s.timeout(10_000).emitWithAck('music:sync').catch(() => null);
   if (!list || socket !== s) return;
+  keepBots(list);
   const now = Date.now();
   useMusic.setState({ states: Object.fromEntries(list.map((m: MusicState) => [m.channelId, { ...m, receivedAt: now }])) });
 }

@@ -20,7 +20,7 @@ import { ConnectionList, GamesBoard, SongPlayer } from './ProfileExtras';
 import { UserTagBadge } from './ServerTag';
 import { MemberRoles, useHasMemberRoles } from './UserCard';
 import { BotTag } from './Music';
-import { Avatar, Button, cx, DefaultServerIcon, Icons, Logo } from './ui';
+import { Avatar, Button, cx, DefaultServerIcon, Icons, Logo, OfficialTag } from './ui';
 
 const date = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString('pt-BR', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
 
@@ -223,7 +223,8 @@ export function FullProfile({
               )}
             </p>
             <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-sm text-soft">
-              <span>{user.bot ? 'Agente do servidor' : user.username}</span>
+              <span>{user.bot ? 'Agente do servidor' : user.official ? 'Conta oficial do Line' : user.username}</span>
+              {user.official && <OfficialTag />}
               {editable ? (
                 <span className="flex items-center gap-1 text-muted">
                   •
@@ -258,7 +259,7 @@ export function FullProfile({
             )}
 
             {/* Ações */}
-            {!user.bot && !embedded && !isMe && (
+            {!user.bot && !user.official && !embedded && !isMe && (
               <div className="mt-4 flex items-center gap-2">
                 {isMe ? (
                   <Button

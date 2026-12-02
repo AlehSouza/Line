@@ -114,6 +114,8 @@ pub fn router(app: Arc<App>, socket_layer: SocketIoLayer) -> Router {
         .route("/events/{id}/rsvp", put(rsvp_event))
         .route("/servers/{id}/roles", get(list_roles).post(create_role))
         .route("/servers/{id}/roles/order", put(reorder_roles))
+        .route("/servers/{id}/onboarding", get(get_onboarding).put(put_onboarding))
+        .route("/servers/{id}/onboarding/answers", post(answer_onboarding))
         .route(
             "/servers/{id}/members/{user_id}/roles/{role_id}",
             put(add_member_role).delete(remove_member_role),
@@ -147,6 +149,10 @@ pub fn router(app: Arc<App>, socket_layer: SocketIoLayer) -> Router {
             "/channels/{id}/threads",
             get(list_threads).post(create_thread),
         )
+        .route(
+            "/channels/{id}/posts",
+            get(list_posts),
+        )
         .route("/channels/{id}/audience", get(channel_audience))
         .route("/servers/{id}/card", get(server_card))
         .route("/channels/{id}/polls", post(create_poll))
@@ -164,6 +170,7 @@ pub fn router(app: Arc<App>, socket_layer: SocketIoLayer) -> Router {
             get(get_music_settings).patch(update_music_settings),
         )
         .route("/messages/{id}/poll/votes", post(vote_poll))
+        .route("/messages/{id}/poll/end", post(end_poll))
         .route("/messages/{id}/pin", put(pin_message).delete(unpin_message))
         .route("/channels/{id}/pins", get(list_pins))
         .route(
@@ -225,8 +232,12 @@ pub fn router(app: Arc<App>, socket_layer: SocketIoLayer) -> Router {
                 .merge(crate::profile::router())
                 .merge(crate::notify::router())
                 .merge(crate::saved::router())
+                .merge(crate::stickers::router())
+                .merge(crate::server_stats::router())
+                .merge(crate::scheduled::router())
                 .merge(crate::patch_notes::router())
-                .merge(crate::forward::router()),
+                .merge(crate::forward::router())
+                .merge(crate::emojis::router()),
         )
         .fallback(web_fallback)
         .with_state(app)
@@ -382,8 +393,10 @@ async fn register(State(app): S, headers: HeaderMap, b: Bytes) -> Res {
         use crate::blocklist::Field;
         let bl = &app.blocklist;
         bl.check(&input.username, Field::Name)?;
+        crate::official::check_name(&input.username)?;
         if let Some(name) = &input.display_name {
             bl.check(name, Field::Name)?;
+            crate::official::check_name(name)?;
         }
         if let Some(email) = &input.email {
             bl.check(email, Field::Email)?;
@@ -449,7 +462,12 @@ async fn login(State(app): S, headers: HeaderMap, b: Bytes) -> Res {
     let input = body::<validate::Login>(&b)?.check()?;
     let user_id = check_login(&app, &headers, &input.username, input.password).await?;
     suspended(&app, &user_id)?;
-    app.store.q().set_deactivated(&user_id, false);
+    {
+        let q = app.store.q();
+        if q.reactivate(&user_id) {
+            app.official_say(&q, &user_id, crate::account_deletion::RESTORED);
+        }
+    }
     let user = app.store.q().self_user(&user_id).ok_or_else(unauthorized)?;
     ok(AuthResponse {
         token: app.tokens.sign(&user_id),
@@ -646,7 +664,7 @@ async fn google_callback(
                 return fail("Esse email não pode ser usado no Line.");
             }
             let mut base = crate::google::username_base(&profile);
-            if app.blocklist.hits(&base, crate::blocklist::Field::Name) {
+            if app.blocklist.hits(&base, crate::blocklist::Field::Name) || crate::official::impersonates(&base) {
                 base = "usuario".into();
             }
             let mut username = base.clone();
@@ -659,7 +677,7 @@ async fn google_callback(
                 .name
                 .as_deref()
                 .map(|n| n.trim().chars().take(32).collect::<String>())
-                .filter(|n| !n.is_empty() && !app.blocklist.hits(n, crate::blocklist::Field::Name))
+                .filter(|n| !n.is_empty() && !app.blocklist.hits(n, crate::blocklist::Field::Name) && !crate::official::impersonates(n))
                 .unwrap_or_else(|| username.clone());
             // Sem senha: o hash "google" nunca confere. Dá para criar uma pelo "Esqueci minha senha".
             let user = q.create_user(&username, Some(&email), &display, "google");
@@ -695,7 +713,12 @@ async fn google_finish(State(app): S, headers: HeaderMap, b: Bytes) -> Res {
         )
         .ok_or_else(|| validation("Esse login expirou. Tente entrar com o Google de novo."))?;
     suspended(&app, &user_id)?;
-    app.store.q().set_deactivated(&user_id, false);
+    {
+        let q = app.store.q();
+        if q.reactivate(&user_id) {
+            app.official_say(&q, &user_id, crate::account_deletion::RESTORED);
+        }
+    }
     let user = app
         .store
         .q()
@@ -842,6 +865,7 @@ async fn reset_password(State(app): S, b: Bytes) -> Res {
         return Err(expired());
     }
     q.set_password_hash(&user_id, &hash);
+    app.official_say(&q, &user_id, "A senha da sua conta foi alterada e os outros aparelhos foram desconectados. Se não foi você, use \"Esqueci minha senha\" na tela de entrada agora mesmo.");
     // O link chegou no email: ele está confirmado. Quem estava logado com a senha antiga cai.
     q.set_email_verified(&user_id);
     q.revoke_sessions(&user_id);
@@ -1132,7 +1156,9 @@ async fn deactivate_me(State(app): S, Me(me): Me, b: Bytes) -> Res {
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-/// "Excluir conta": permanente. Quem é dono de servidor precisa transferir ou apagar antes.
+/// "Excluir conta": a conta fica inativa por 15 dias e depois é apagada de vez
+/// (account_deletion). Entrar de novo dentro do prazo cancela. Quem é dono de servidor
+/// precisa transferir ou apagar antes.
 async fn delete_me(State(app): S, Me(me): Me, b: Bytes) -> Res {
     {
         let q = app.store.q();
@@ -1149,18 +1175,17 @@ async fn delete_me(State(app): S, Me(me): Me, b: Bytes) -> Res {
         }
     }
     confirm_me(&app, &me, &b).await?;
-    crate::admin::kick_out(&app, &me);
     {
         let q = app.store.q();
-        for server_id in q.server_ids_of(&me) {
-            remove_from_server(&app, &q, &server_id, &me);
-        }
-        q.anonymize_user(&me);
-        if let Some(user) = q.public_user(&me) {
-            app.to_users(&q.audience_of(&me), "user:update", &user);
-        }
+        let days = crate::account_deletion::GRACE_DAYS;
+        q.schedule_deletion(&me, days);
+        app.official_say(
+            &q,
+            &me,
+            &format!("Recebemos o seu pedido para apagar a conta. Ela fica inativa por {days} dias e depois é apagada para sempre. Sentiremos sua falta! Se mudar de ideia, é só entrar de novo dentro desse prazo que o pedido é cancelado."),
+        );
     }
-    app.sweep_uploads();
+    crate::admin::kick_out(&app, &me);
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -1168,6 +1193,7 @@ async fn update_account(State(app): S, Me(me): Me, b: Bytes) -> Res {
     let input = body::<validate::UpdateAccount>(&b)?.check()?;
     if let Some(name) = &input.username {
         app.blocklist.check(name, crate::blocklist::Field::Name)?;
+        crate::official::check_name(name)?;
     }
     if let Some(Some(email)) = &input.email {
         app.blocklist.check(email, crate::blocklist::Field::Email)?;
@@ -1190,11 +1216,26 @@ async fn update_account(State(app): S, Me(me): Me, b: Bytes) -> Res {
             return Err(validation("Código incorreto ou expirado. Peça um novo."));
         }
     }
+    let old = q.user_row(&me);
     if let Some(name) = &input.username {
         q.set_username(&me, name);
+        if old.as_ref().is_some_and(|u| &u.username != name) {
+            app.official_say(
+                &q,
+                &me,
+                &format!("O seu nome de usuário mudou para @{name}. Se não foi você, troque sua senha agora mesmo."),
+            );
+        }
     }
     if let Some(email) = &input.email {
         q.set_email(&me, email.as_deref());
+        if old.as_ref().is_some_and(|u| u.email.as_deref() != email.as_deref()) {
+            app.official_say(
+                &q,
+                &me,
+                "O email da sua conta foi alterado. Se não foi você, troque sua senha agora mesmo.",
+            );
+        }
     }
     let user = q
         .self_user(&me)
@@ -1234,6 +1275,7 @@ async fn change_password(State(app): S, Me(me): Me, b: Bytes) -> Res {
         }
         q.set_password_hash(&me, &hash);
         q.revoke_sessions(&me);
+        app.official_say(&q, &me, "A senha da sua conta foi alterada e os outros aparelhos foram desconectados. Se não foi você, use \"Esqueci minha senha\" na tela de entrada agora mesmo.");
     }
     app.disconnect_user(&me);
     ok(json!({ "token": app.tokens.sign(&me) }))
@@ -1245,6 +1287,7 @@ async fn update_me(State(app): S, Me(me): Me, b: Bytes) -> Res {
         use crate::blocklist::Field;
         if let Some(name) = &p.display_name {
             app.blocklist.check(name, Field::Name)?;
+            crate::official::check_name(name)?;
         }
         for t in [p.bio.as_deref(), p.pronouns.as_deref(), p.custom_status.as_ref().and_then(|s| s.as_deref())].into_iter().flatten() {
             app.blocklist.check(t, Field::Text)?;
@@ -1321,7 +1364,8 @@ async fn get_user(State(app): S, Me(_): Me, Path(id): Path<String>) -> Res {
         .ok_or_else(|| not_found("Usuário"))?)
 }
 
-/// Busca de mensagens: `server` ou `channel`, mais `q`, `author`, `in`, `mentions` e `has`.
+/// Busca de mensagens: `server` ou `channel`, mais `q`, `author`, `in`, `mentions`, `has`,
+/// `after`/`before` (instantes ISO) e `sort=old`.
 async fn search(State(app): S, Me(me): Me, Query(qs): Query<HashMap<String, String>>) -> Res {
     let q = app.store.q();
     let get = |k: &str| {
@@ -1350,6 +1394,21 @@ async fn search(State(app): S, Me(me): Me, Query(qs): Query<HashMap<String, Stri
             )),
         }
     };
+    // Data vinda do app: normaliza para o formato guardado em `created_at`.
+    let iso = |v: Option<String>| -> ApiResult<Option<String>> {
+        match v {
+            None => Ok(None),
+            Some(v) => chrono::DateTime::parse_from_rfc3339(&v)
+                .map(|d| {
+                    Some(
+                        d.with_timezone(&chrono::Utc)
+                            .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+                            .to_string(),
+                    )
+                })
+                .map_err(|_| bad_request("Data inválida")),
+        }
+    };
     let hidden = match &scope {
         SearchScope::Server(id) => q.hidden_channel_ids(id, &me),
         SearchScope::Channel(_) => Vec::new(),
@@ -1361,6 +1420,9 @@ async fn search(State(app): S, Me(me): Me, Query(qs): Query<HashMap<String, Stri
         channel_id: get("in"),
         mentions: get("mentions").map(|m| m.trim_start_matches('@').to_lowercase()),
         has: get("has"),
+        after: iso(get("after"))?,
+        before: iso(get("before"))?,
+        oldest_first: get("sort").as_deref() == Some("old"),
     };
     let offset = qs
         .get("offset")
@@ -1649,6 +1711,7 @@ async fn update_member(
     let nickname = body::<validate::UpdateMember>(&b)?.check()?;
     if let Some(n) = &nickname {
         app.blocklist.check(n, crate::blocklist::Field::Name)?;
+        crate::official::check_name(n)?;
     }
     let p = q.permissions(&id, &me);
     if target == me {
@@ -1983,6 +2046,12 @@ async fn create_channel(State(app): S, Me(me): Me, Path(id): Path<String>, b: By
         private_members.as_deref(),
         &private_roles,
     );
+    let channel = if input.stage == Some(true) && channel.kind == "voice" {
+        q.set_channel_stage(&channel.id, true);
+        q.channel(&channel.id).unwrap_or(channel)
+    } else {
+        channel
+    };
     app.to_channel(&q, &channel.id, "channel:create", &channel);
     created(channel)
 }
@@ -2284,7 +2353,7 @@ fn require_access(q: &Q, channel_id: &str, user_id: &str) -> ApiResult<Channel> 
 fn require_age_for(q: &Q, channel: &Channel, user_id: &str) -> ApiResult<()> {
     let own = channel.rating.clone().or_else(|| channel.nsfw.then(|| "18".to_string()));
     let rating = own.or_else(|| {
-        (channel.kind == "text" || channel.kind == "voice")
+        matches!(channel.kind.as_str(), "text" | "voice" | "forum")
             .then(|| channel.server_id.as_deref().and_then(|s| q.server(s)).and_then(|s| s.rating))
             .flatten()
     });
@@ -2390,7 +2459,7 @@ async fn update_channel(State(app): S, Me(me): Me, Path(id): Path<String>, b: By
     }
     // Quem vê / quem interage: só canal de texto ou voz do servidor (não thread).
     let access = match &p.access {
-        Some(a) if channel.kind == "text" || channel.kind == "voice" => {
+        Some(a) if matches!(channel.kind.as_str(), "text" | "voice" | "forum") => {
             let clean_users = |ids: &[String]| {
                 let mut v: Vec<String> = ids
                     .iter()
@@ -2439,12 +2508,12 @@ async fn update_channel(State(app): S, Me(me): Me, Path(id): Path<String>, b: By
         .filter(|u| q.can_access(u, &channel.id))
         .collect();
     if let Some(on) = p.nsfw
-        && (channel.kind == "text" || channel.kind == "voice")
+        && matches!(channel.kind.as_str(), "text" | "voice" | "forum")
     {
         q.set_channel_nsfw(&channel.id, on);
     }
     if let Some(r) = &p.rating
-        && (channel.kind == "text" || channel.kind == "voice")
+        && matches!(channel.kind.as_str(), "text" | "voice" | "forum")
     {
         q.set_channel_rating(&channel.id, r);
     }
@@ -2462,6 +2531,68 @@ async fn update_channel(State(app): S, Me(me): Me, Path(id): Path<String>, b: By
             return Err(bad_request("O limite vai de 0 (sem limite) a 99 pessoas"));
         }
         q.set_channel_user_limit(&channel.id, limit);
+    }
+    if let Some(tags) = &p.forum_tags {
+        if channel.kind != "forum" {
+            return Err(bad_request("Só canais fórum têm tags"));
+        }
+        // Tag sem id é nova; ids repetidos ou de fora viram tags novas também.
+        let mut seen = std::collections::HashSet::new();
+        let clean: Vec<ForumTag> = tags
+            .iter()
+            .map(|t| ForumTag {
+                id: t
+                    .id
+                    .clone()
+                    .filter(|i| !i.is_empty() && i.len() <= 40 && seen.insert(i.clone()))
+                    .unwrap_or_else(crate::ids::new_id),
+                name: t.name.clone(),
+                emoji: t.emoji.clone(),
+            })
+            .collect();
+        q.set_forum_tags(&channel.id, &clean);
+        // Tag apagada sai dos posts que a usavam.
+        for post in q.threads_of(&channel.id) {
+            let keep: Vec<String> = post
+                .tag_ids
+                .iter()
+                .filter(|t| clean.iter().any(|c| &c.id == *t))
+                .cloned()
+                .collect();
+            if keep.len() != post.tag_ids.len() {
+                q.set_post_tags(&post.id, &keep);
+                if let Some(c) = q.channel(&post.id) {
+                    app.to_channel(&q, &c.id, "channel:update", &c);
+                }
+            }
+        }
+    }
+    if let Some(tags) = &p.tag_ids {
+        let forum = channel
+            .parent_id
+            .as_deref()
+            .and_then(|pid| q.channel(pid))
+            .filter(|f| channel.kind == "thread" && f.kind == "forum")
+            .ok_or_else(|| bad_request("Só posts de fórum têm tags"))?;
+        q.set_post_tags(&channel.id, &forum_tag_ids(&forum, tags));
+    }
+    if let Some(on) = p.stage {
+        if channel.kind != "voice" {
+            return Err(bad_request("Só canais de voz viram palco"));
+        }
+        if on != channel.stage {
+            q.set_channel_stage(&channel.id, on);
+            // Quem já está no canal recomeça na plateia (ou volta a ser um canal de voz comum).
+            let changed = crate::store::lock(&app.voice).reset_stage(&channel.id, on);
+            for state in changed {
+                app.to_channel(
+                    &q,
+                    &channel.id,
+                    "voice:update",
+                    &json!({ "userId": state.user_id, "channelId": channel.id, "state": state }),
+                );
+            }
+        }
     }
     let updated = q.update_channel(
         &channel.id,
@@ -2598,6 +2729,9 @@ async fn send_message(State(app): S, Me(me): Me, Path(id): Path<String>, b: Byte
             "Não é possível mandar mensagem para essa pessoa",
         ));
     }
+    if channel.server_id.is_none() && !has(q.channel_permissions(&me, &channel.id), perms::SEND_MESSAGES) {
+        return Err(forbidden(OFFICIAL_READ_ONLY));
+    }
     let mut input = body::<validate::SendMessage>(&b)?.check()?;
     if let Some(server_id) = &channel.server_id {
         let _ = server_id;
@@ -2682,13 +2816,14 @@ async fn music_play(State(app): S, Me(me): Me, Path(id): Path<String>, b: Bytes)
     {
         let q = app.store.q();
         let channel = require_access(&q, &id, &me)?;
-        let Some(server_id) = channel.server_id.clone() else {
-            return Err(bad_request("O bot de música só funciona em servidores"));
+        let ok_kind = if channel.server_id.is_some() {
+            matches!(channel.kind.as_str(), "text" | "thread")
+        } else {
+            matches!(channel.kind.as_str(), "dm" | "group_dm")
         };
-        if !matches!(channel.kind.as_str(), "text" | "thread") {
+        if !ok_kind {
             return Err(bad_request("Use o /play num canal de texto"));
         }
-        let _ = &server_id;
         let p = q.channel_permissions(&me, &channel.id);
         if !has(p, perms::SEND_MESSAGES) {
             return Err(forbidden(
@@ -2959,6 +3094,7 @@ async fn create_poll(State(app): S, Me(me): Me, Path(id): Path<String>, b: Bytes
         &input.question,
         &input.options,
         input.multi,
+        input.duration_secs,
     );
     let message = q.message(&created_msg.id).unwrap_or(created_msg);
     app.to_channel(&q, &channel.id, "message:create", &message);
@@ -2976,8 +3112,33 @@ async fn vote_poll(State(app): S, Me(me): Me, Path(id): Path<String>, b: Bytes) 
         .ok_or_else(|| bad_request("Mensagem não encontrada"))?;
     require_access(&q, &message.channel_id, &me)?;
     if !q.toggle_vote(&id, &input.option_id, &me) {
-        return Err(bad_request("Opção inválida"));
+        return Err(bad_request(
+            if q.message(&id).and_then(|m| m.poll).is_some_and(|p| p.ended) {
+                "Essa enquete já foi encerrada"
+            } else {
+                "Opção inválida"
+            },
+        ));
     }
+    let message = q.message(&id).unwrap_or(message);
+    app.to_channel(&q, &message.channel_id, "message:update", &message);
+    ok(message)
+}
+
+/// Quem criou a enquete encerra a votação antes do prazo.
+async fn end_poll(State(app): S, Me(me): Me, Path(id): Path<String>) -> Res {
+    let q = app.store.q();
+    let message = q
+        .message(&id)
+        .ok_or_else(|| bad_request("Mensagem não encontrada"))?;
+    require_access(&q, &message.channel_id, &me)?;
+    if message.author.id != me {
+        return Err(forbidden("Só quem criou a enquete pode encerrar"));
+    }
+    if message.poll.is_none() {
+        return Err(bad_request("Essa mensagem não tem enquete"));
+    }
+    q.end_poll(&id);
     let message = q.message(&id).unwrap_or(message);
     app.to_channel(&q, &message.channel_id, "message:update", &message);
     ok(message)
@@ -2993,6 +3154,9 @@ async fn add_reaction(State(app): S, Me(me): Me, Path((id, emoji)): Path<(String
         .message(&id)
         .ok_or_else(|| bad_request("Mensagem não encontrada"))?;
     require_access(&q, &message.channel_id, &me)?;
+    if !q.has_reaction_emoji(&id, &emoji) {
+        crate::emojis::check_reaction(&q, &me, &emoji)?;
+    }
     // Sem "Adicionar reações" só dá para entrar numa reação que já existe.
     if !q.has_reaction_emoji(&id, &emoji)
         && !has(
@@ -3070,6 +3234,9 @@ fn set_attachment_reaction(app: &App, me: &str, id: &str, emoji: String, on: boo
         if !exists && kinds >= MAX_REACTION_KINDS {
             return Err(bad_request("Essa mídia já tem reações demais"));
         }
+        if !exists {
+            crate::emojis::check_reaction(&q, me, &emoji)?;
+        }
         if !q.set_attachment_reaction(&id, &me, &emoji, true) {
             return ok(message);
         }
@@ -3105,7 +3272,8 @@ async fn list_threads(State(app): S, Me(me): Me, Path(id): Path<String>) -> Res 
 async fn create_thread(State(app): S, Me(me): Me, Path(id): Path<String>, b: Bytes) -> Res {
     let q = app.store.q();
     let parent = require_access(&q, &id, &me)?;
-    if parent.kind != "text" {
+    let forum = parent.kind == "forum";
+    if parent.kind != "text" && !forum {
         return Err(bad_request(
             "Conversas só podem ser criadas em canais de texto",
         ));
@@ -3117,6 +3285,9 @@ async fn create_thread(State(app): S, Me(me): Me, Path(id): Path<String>, b: Byt
         return Err(forbidden("Você não tem permissão para criar conversas"));
     }
     let input = body::<validate::CreateThread>(&b)?.check()?;
+    if forum && input.message_id.is_some() {
+        return Err(bad_request("No fórum cada post começa a própria conversa"));
+    }
     if let Some(mid) = &input.message_id {
         if q.message(mid).is_none_or(|m| m.channel_id != parent.id) {
             return Err(not_found("Mensagem"));
@@ -3143,6 +3314,12 @@ async fn create_thread(State(app): S, Me(me): Me, Path(id): Path<String>, b: Byt
         input.message_id.as_deref(),
         attachment_id,
     );
+    let thread = if forum {
+        q.set_post_tags(&thread.id, &forum_tag_ids(&parent, &input.tag_ids));
+        q.channel(&thread.id).unwrap_or(thread)
+    } else {
+        thread
+    };
     if thread.server_id.is_some() || q.news_root(&thread.id).is_some() {
         app.to_channel(&q, &thread.id, "channel:create", &thread);
     }
@@ -3152,6 +3329,36 @@ async fn create_thread(State(app): S, Me(me): Me, Path(id): Path<String>, b: Byt
         app.to_channel(&q, &parent.id, "message:update", &starter);
     }
     created(thread)
+}
+
+/// Só as tags que o fórum oferece, sem repetir (até 5).
+fn forum_tag_ids(forum: &Channel, wanted: &[String]) -> Vec<String> {
+    let offered = forum.forum_tags.as_deref().unwrap_or_default();
+    let mut out: Vec<String> = Vec::new();
+    for t in wanted {
+        if offered.iter().any(|o| &o.id == t) && !out.contains(t) && out.len() < 5 {
+            out.push(t.clone());
+        }
+    }
+    out
+}
+
+/// Posts do fórum com a primeira mensagem de cada um (texto e imagem do cartão).
+async fn list_posts(State(app): S, Me(me): Me, Path(id): Path<String>) -> Res {
+    let q = app.store.q();
+    let channel = require_access(&q, &id, &me)?;
+    if channel.kind != "forum" {
+        return Err(bad_request("Esse canal não é um fórum"));
+    }
+    let posts: Vec<serde_json::Value> = q
+        .threads_of(&channel.id)
+        .into_iter()
+        .map(|post| {
+            let (starter, media) = q.post_starter(&post.id);
+            json!({ "post": post, "starter": starter, "media": media })
+        })
+        .collect();
+    ok(posts)
 }
 
 // ----- anexos -----
@@ -3619,6 +3826,8 @@ async fn purge_message(State(app): S, Me(me): Me, Path(id): Path<String>) -> Res
 
 // ---------- DMs ----------
 
+const OFFICIAL_READ_ONLY: &str = "A conta oficial do Line só manda avisos. Não dá para responder por aqui.";
+
 async fn list_dms(State(app): S, Me(me): Me) -> Res {
     ok(app.store.q().dms_of(&me))
 }
@@ -3640,6 +3849,13 @@ async fn open_dm(State(app): S, Me(me): Me, b: Bytes) -> Res {
     }
     if ids.is_empty() {
         return Err(bad_request("Escolha pelo menos uma outra pessoa"));
+    }
+    if ids.iter().any(|u| u == crate::store::OFFICIAL_ID) {
+        // A conversa com a conta oficial só existe quando ela manda um aviso.
+        return match (ids.len(), q.find_direct_dm(&me, crate::store::OFFICIAL_ID)) {
+            (1, Some(existing)) => ok(existing),
+            _ => Err(bad_request(OFFICIAL_READ_ONLY)),
+        };
     }
     if ids.len() == 1 && q.is_blocked(&me, &ids[0]) {
         return Err(bad_request("Não é possível conversar com essa pessoa"));
@@ -3708,6 +3924,9 @@ async fn add_friend(State(app): S, Me(me): Me, b: Bytes) -> Res {
     if target.bot_server_id.is_some() {
         return Err(bad_request("Não dá para adicionar um bot como amigo"));
     }
+    if target.official {
+        return Err(bad_request("A conta oficial do Line não recebe pedidos de amizade"));
+    }
     let result = q.request_friend(&me, &target.id);
     if matches!(result, FriendRequest::Blocked) {
         return Err(bad_request(
@@ -3748,6 +3967,9 @@ async fn block_user(State(app): S, Me(me): Me, Path(other): Path<String>) -> Res
     let q = app.store.q();
     if other == me {
         return Err(bad_request("Você não pode bloquear a si mesmo"));
+    }
+    if other == crate::store::OFFICIAL_ID {
+        return Err(bad_request("A conta oficial do Line só manda avisos sobre a sua conta"));
     }
     q.public_user(&other).ok_or_else(|| not_found("Usuário"))?;
     let was_friend = q.friend(&me, &other).is_some_and(|f| f.state == "friends");
@@ -3880,11 +4102,14 @@ async fn sfu_token(State(app): S, Me(me): Me) -> Res {
         ));
     };
     let q = app.store.q();
-    let channel_id = crate::store::lock(&app.voice)
+    let (channel_id, on_stage) = crate::store::lock(&app.voice)
         .get(&me)
-        .map(|v| v.state.channel_id.clone())
+        .map(|v| (v.state.channel_id.clone(), v.state.on_stage))
         .ok_or_else(|| validation("Você não está em uma chamada."))?;
-    let can_stream = crate::perms::has(q.channel_permissions(&me, &channel_id), crate::perms::STREAM);
+    // No canal palco, a plateia só assiste.
+    let audience = !on_stage && q.channel(&channel_id).is_some_and(|c| c.stage);
+    let can_stream = !audience
+        && crate::perms::has(q.channel_permissions(&me, &channel_id), crate::perms::STREAM);
     let name = q
         .user_row(&me)
         .map(|u| u.display_name)
@@ -4218,4 +4443,164 @@ async fn rsvp_event(State(app): S, Me(me): Me, Path(id): Path<String>, b: Bytes)
     let updated = q.event(&event.id).ok_or_else(|| not_found("Evento"))?;
     app.to_channel(&q, &event.channel_id, "event:update", &updated);
     ok(updated)
+}
+
+// ----- boas-vindas e escolha de cargos -----
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OnboardingInput {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    welcome: String,
+    #[serde(default)]
+    questions: Vec<crate::store::onboarding::OnboardingQuestion>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OnboardingAnswers {
+    #[serde(default)]
+    option_ids: Vec<String>,
+    /// "Pular": marca como visto sem mexer nos cargos.
+    #[serde(default)]
+    skip: bool,
+}
+
+fn clip(s: &str, max: usize) -> String {
+    s.trim().chars().take(max).collect()
+}
+
+/// Boas-vindas do servidor + as escolhas que eu já fiz e se devo ver a tela agora.
+async fn get_onboarding(State(app): S, Me(me): Me, Path(id): Path<String>) -> Res {
+    let q = app.store.q();
+    require_member(&q, &id, &me)?;
+    let cfg = q.onboarding(&id);
+    let pending = q.onboarding_pending(&id, &me);
+    let mine = q.onboarding_choices(&id, &me);
+    ok(json!({
+        "enabled": cfg.enabled,
+        "welcome": cfg.welcome,
+        "questions": cfg.questions,
+        "pending": pending,
+        "myOptionIds": mine,
+    }))
+}
+
+/// Dono ou quem gerencia cargos monta as perguntas. Só entra cargo abaixo do próprio cargo
+/// mais alto (cargos que já estavam lá podem ficar, mesmo acima).
+async fn put_onboarding(State(app): S, Me(me): Me, Path(id): Path<String>, b: Bytes) -> Res {
+    let q = app.store.q();
+    let (_, top) = require_role_manager(&q, &id, &me)?;
+    let input = body::<OnboardingInput>(&b)?;
+    let previous = q.onboarding(&id).role_ids();
+    let roles = q.roles(&id);
+    let mut questions = Vec::new();
+    for qu in input.questions.into_iter().take(10) {
+        let title = clip(&qu.title, 100);
+        if title.is_empty() {
+            return Err(bad_request("Toda pergunta precisa de um título"));
+        }
+        let mut options = Vec::new();
+        for o in qu.options.into_iter().take(20) {
+            let label = clip(&o.label, 60);
+            if label.is_empty() {
+                continue;
+            }
+            let mut role_ids = Vec::new();
+            for rid in o.role_ids {
+                let Some(role) = roles.iter().find(|r| r.id == rid && r.id != id) else {
+                    continue;
+                };
+                if role.position >= top && !previous.contains(&role.id) {
+                    return Err(forbidden(&format!(
+                        "O cargo {} está acima do seu cargo mais alto",
+                        role.name
+                    )));
+                }
+                if !role_ids.contains(&role.id) {
+                    role_ids.push(role.id.clone());
+                }
+            }
+            options.push(crate::store::onboarding::OnboardingOption {
+                id: if o.id.is_empty() { crate::ids::new_id() } else { clip(&o.id, 40) },
+                label,
+                emoji: clip(&o.emoji, 16),
+                description: clip(&o.description, 120),
+                role_ids,
+            });
+        }
+        if options.is_empty() {
+            return Err(bad_request(&format!("A pergunta \"{title}\" precisa de pelo menos uma opção")));
+        }
+        questions.push(crate::store::onboarding::OnboardingQuestion {
+            id: if qu.id.is_empty() { crate::ids::new_id() } else { clip(&qu.id, 40) },
+            title,
+            multiple: qu.multiple,
+            required: qu.required,
+            options,
+        });
+    }
+    if input.enabled && questions.is_empty() {
+        return Err(bad_request("Crie pelo menos uma pergunta para ligar as boas-vindas"));
+    }
+    let cfg = crate::store::onboarding::Onboarding {
+        enabled: input.enabled,
+        welcome: clip(&input.welcome, 500),
+        questions,
+    };
+    q.set_onboarding(&id, &cfg);
+    ok(cfg)
+}
+
+/// Quem entrou responde: ganha os cargos das opções marcadas e perde os das que desmarcou.
+async fn answer_onboarding(State(app): S, Me(me): Me, Path(id): Path<String>, b: Bytes) -> Res {
+    let q = app.store.q();
+    require_member(&q, &id, &me)?;
+    let input = body::<OnboardingAnswers>(&b)?;
+    let cfg = q.onboarding(&id);
+    if !cfg.enabled {
+        return Err(bad_request("As boas-vindas deste servidor estão desligadas"));
+    }
+    if input.skip {
+        if cfg.questions.iter().any(|qu| qu.required) {
+            return Err(bad_request("Responda as perguntas obrigatórias"));
+        }
+        let mine = q.onboarding_choices(&id, &me);
+        q.save_onboarding_choices(&id, &me, &mine);
+        return ok(json!({ "member": q.member(&id, &me) }));
+    }
+    let mut chosen: Vec<String> = Vec::new();
+    for qu in &cfg.questions {
+        let picked: Vec<&String> = qu
+            .options
+            .iter()
+            .map(|o| &o.id)
+            .filter(|o| input.option_ids.contains(o))
+            .collect();
+        if qu.required && picked.is_empty() {
+            return Err(bad_request(&format!("Responda: {}", qu.title)));
+        }
+        let take = if qu.multiple { picked.len() } else { picked.len().min(1) };
+        chosen.extend(picked.into_iter().take(take).cloned());
+    }
+    let give: Vec<String> = cfg
+        .questions
+        .iter()
+        .flat_map(|qu| qu.options.iter())
+        .filter(|o| chosen.contains(&o.id))
+        .flat_map(|o| o.role_ids.iter().cloned())
+        .collect();
+    let existing: Vec<String> = q.roles(&id).into_iter().map(|r| r.id).collect();
+    let before = hidden_snapshot(&q, &id, &[me.clone()]);
+    for rid in cfg.role_ids().iter().filter(|r| existing.contains(r) && **r != id) {
+        q.set_member_role(&id, &me, rid, give.contains(rid));
+    }
+    q.save_onboarding_choices(&id, &me, &chosen);
+    let member = q.member(&id, &me).ok_or_else(|| not_found("Membro"))?;
+    app.to_server(&id, "member:update", &member);
+    roles_changed(&app, &q, &id);
+    sync_visibility(&app, &q, &id, before);
+    ok(json!({ "member": member }))
 }
