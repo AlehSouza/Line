@@ -133,21 +133,36 @@ function Video({
   const ref = useRef<HTMLVideoElement>(null);
   const paused = usePausedFrames(ref, !!detectPause);
   // Troquei câmera/tela sem parar: mesmo stream com trilha nova, então reaplica na prévia.
+  // O contador é global (muda com a câmera, a tela ou a qualidade de qualquer um): só reaplica quando a
+  // trilha de vídeo DESTE stream mudou. Antes, qualquer mudança na chamada recarregava todos os vídeos
+  // e quem assistia via "Carregando transmissão…" piscando por cima da imagem.
   const rev = useVoice((v) => v.mediaRev);
-  const lastRev = useRef(rev);
+  const lastTrack = useRef<string | null>(null);
   // Até o primeiro quadro aparecer, o quadro mostra o card de carregando.
   const [ready, setReady] = useState(false);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    if (el.srcObject !== stream || lastRev.current !== rev) setReady(false);
-    if (el.srcObject !== stream) el.srcObject = stream;
-    else if (lastRev.current !== rev) {
+    const track = stream.getVideoTracks()[0]?.id ?? null;
+    if (el.srcObject !== stream) {
+      setReady(false);
+      el.srcObject = stream;
+    } else if (lastTrack.current !== track) {
+      setReady(false);
       el.srcObject = null;
       el.srcObject = stream;
     }
-    lastRev.current = rev;
+    lastTrack.current = track;
   }, [stream, rev]);
+  // Rede: se algum evento do vídeo se perder, o primeiro quadro já na tela tira o carregando igual.
+  useEffect(() => {
+    if (ready) return;
+    const t = setInterval(() => {
+      const v = ref.current;
+      if (v && v.readyState >= 2 && v.videoWidth > 0) setReady(true);
+    }, 500);
+    return () => clearInterval(t);
+  }, [ready]);
   const report = () => {
     const v = ref.current;
     // Quadro minúsculo (janela minimizada do outro lado) não muda o tamanho do quadro.

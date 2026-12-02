@@ -136,12 +136,25 @@ function rebuild(participant: RemoteParticipant) {
     return;
   }
   // Mesmo stream (o quadro na tela não pisca); só troca as trilhas que mudaram.
-  const stream = cur && cur.key === key ? cur.stream : new MediaStream();
-  if (cur && cur.key !== key) hooks?.onStream(userId, cur.key, null, cur.stream);
-  for (const t of stream.getTracks()) if (!tracks.includes(t)) stream.removeTrack(t);
-  for (const t of tracks) if (!stream.getTracks().includes(t)) stream.addTrack(t);
+  const same = !!cur && cur.key === key;
+  const stream = same ? cur.stream : new MediaStream();
+  if (cur && !same) hooks?.onStream(userId, cur.key, null, cur.stream);
+  let changed = !same;
+  for (const t of stream.getTracks()) {
+    if (!tracks.includes(t)) {
+      stream.removeTrack(t);
+      changed = true;
+    }
+  }
+  for (const t of tracks) {
+    if (!stream.getTracks().includes(t)) {
+      stream.addTrack(t);
+      changed = true;
+    }
+  }
   remote.set(userId, { key, stream });
-  hooks?.onStream(userId, key, stream);
+  // Nada mudou (evento repetido do servidor de mídia): não avisa, senão o vídeo recarrega à toa.
+  if (changed) hooks?.onStream(userId, key, stream);
 }
 
 function drop(userId: string) {

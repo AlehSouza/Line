@@ -152,6 +152,11 @@ export const PATCH_NOTES: PatchNote[] = [
     ],
     fixes: [
       {
+        icon: 'monitor',
+        title: 'Transmissão sem "Carregando" piscando',
+        text: 'Assistindo à tela de alguém, o aviso de carregando podia ficar aparecendo e sumindo por cima da imagem. Agora a transmissão fica firme na tela enquanto você assiste.',
+      },
+      {
         icon: 'wrench',
         title: 'O Line volta a abrir depois de entrar',
         text: 'Na atualização de hoje, o app podia travar logo depois do login e mostrar uma tela de erro no lugar das suas conversas. Isso foi corrigido.',
