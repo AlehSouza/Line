@@ -135,6 +135,11 @@ export const PATCH_NOTES: PatchNote[] = [
     ],
     improvements: [
       {
+        icon: 'image',
+        title: 'Editor de vídeo das figurinhas',
+        text: 'Ao criar uma figurinha a partir de um vídeo, agora você assiste à prévia, escolhe o trecho com precisão, enquadra e aproxima a parte do vídeo que quer usar e escolhe à parte o trecho do som, ou deixa sem som.',
+      },
+      {
         icon: 'message',
         title: 'Post do fórum em destaque',
         text: 'Ao abrir um post de fórum, o título, quem postou, as tags e o texto com as fotos aparecem num cartão no topo, separado das respostas logo abaixo.',
@@ -186,6 +191,11 @@ export const PATCH_NOTES: PatchNote[] = [
       },
     ],
     fixes: [
+      {
+        icon: 'zap',
+        title: 'Ao vivo na hora para todo mundo',
+        text: 'Em chamadas com três pessoas ou mais, o aviso de que você está ao vivo demorava um instante para aparecer para os outros. Agora ele aparece no mesmo clique, e seus amigos já podem entrar para assistir.',
+      },
       {
         icon: 'image',
         title: 'Aviso de figurinha legível',

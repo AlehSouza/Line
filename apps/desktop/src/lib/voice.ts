@@ -470,7 +470,7 @@ const getV = useVoice.getState;
  */
 const SFU_MIN_OTHERS = 2;
 /** Quanto a entrada no servidor de mídia pode atrasar o começo da transmissão antes de ir por P2P. */
-const SFU_PUBLISH_TIMEOUT_MS = 1500;
+const SFU_PUBLISH_TIMEOUT_MS = 4000;
 /** Linha do painel de estatísticas com o envio da minha tela para o servidor de mídia. */
 export const SFU_STATS_KEY = 'sfu';
 
@@ -1926,11 +1926,15 @@ export async function toggleScreen(source?: { id: string; audio: boolean }): Pro
     startThumbs(stream, source?.id);
     playSfx('streamStarted');
     // Chamada com 3+ pessoas: a tela vai pelo servidor de mídia se eu já estiver na sala dele (o
-    // seletor de tela entra nela ao abrir). Ainda entrando: não espera, vai pela malha P2P.
-    // O servidor de mídia lento não pode segurar o começo: passou do limite, também vai pela P2P
-    // (e larga a publicação se ela terminar depois).
-    screenViaSfu = false;
-    if (othersIn(here) >= SFU_MIN_OTHERS && sfuConnected(here)) {
+    // seletor de tela entra nela ao abrir). Ainda entrando: vai pela malha P2P.
+    // O "ao vivo" sai na hora para todo mundo: antes ele esperava a publicação no servidor de mídia
+    // terminar (até 1,5 s) e os amigos demoravam para ver e poder clicar em Assistir. Agora anuncia
+    // já e publica por trás; quem clicar antes recebe assim que a publicação chegar. Se o servidor
+    // de mídia falhar ou demorar demais, troca sozinho para a malha P2P e anuncia de novo.
+    screenViaSfu = othersIn(here) >= SFU_MIN_OTHERS && sfuConnected(here);
+    if (!screenViaSfu) addStreamToPeers(stream);
+    socket?.emit('voice:state', { screenStreamId: screenAnnounceId(stream) });
+    if (screenViaSfu) {
       let late = false;
       const publish = sfuPublishScreen(here, stream, {
         maxBitrate: capKbps(resolution, fps) * 1000,
@@ -1943,7 +1947,7 @@ export async function toggleScreen(source?: { id: string; audio: boolean }): Pro
         if (ok && late) void sfuUnpublishScreen();
         return ok;
       });
-      screenViaSfu = await Promise.race([
+      void Promise.race([
         publish,
         new Promise<boolean>((res) =>
           setTimeout(() => {
@@ -1951,21 +1955,24 @@ export async function toggleScreen(source?: { id: string; audio: boolean }): Pro
             res(false);
           }, SFU_PUBLISH_TIMEOUT_MS),
         ),
-      ]);
+      ]).then((ok) => {
+        const now = getV().screen;
+        // Parou ou saiu da chamada enquanto publicava: larga a publicação que terminou depois.
+        if (!now || getV().channelId !== here) {
+          if (ok) void sfuUnpublishScreen();
+          return;
+        }
+        // Trocou de janela/tela no meio: a publicação segue, com a captura nova.
+        if (now !== stream) {
+          if (ok && screenViaSfu) void sfuReplaceScreen(now);
+          return;
+        }
+        if (ok) return;
+        screenViaSfu = false;
+        addStreamToPeers(stream);
+        socket?.emit('voice:state', { screenStreamId: screenAnnounceId(stream) });
+      });
     }
-    // Parou ou saiu da chamada enquanto publicava no servidor de mídia.
-    if (gen !== screenGen || getV().channelId !== here || getV().screen !== stream) {
-      if (screenViaSfu) void sfuUnpublishScreen();
-      screenViaSfu = false;
-      if (getV().screen === stream) stopScreen();
-      else {
-        opened.stop?.();
-        stopStream(stream);
-      }
-      return null;
-    }
-    if (!screenViaSfu) addStreamToPeers(stream);
-    socket?.emit('voice:state', { screenStreamId: screenAnnounceId(stream) });
     return null;
   } catch (err) {
     if ((err as Error).name === 'NotAllowedError') return null;

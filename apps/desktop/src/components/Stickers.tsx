@@ -12,7 +12,6 @@ import {
   isAnimatedImage,
   isVideoSticker,
   loadVideo,
-  MAX_STICKER_VIDEO_SECONDS,
   videoToSticker,
   loadStickers,
   MAX_STICKER_AUDIO_SECONDS,
@@ -30,6 +29,7 @@ import {
 import { confirmDialog, showError, toast } from "./Dialogs";
 import { EMOJI_FONT, EmojiPicker } from "./EmojiPicker";
 import { SoundTrimmer } from "./SoundTrimmer";
+import { defaultCrop, VideoStickerEditor, type VideoClip } from "./VideoStickerEditor";
 import { Button, cx, Icons, Input, Modal } from "./ui";
 
 function norm(s: string) {
@@ -530,13 +530,10 @@ function StickerModal({
   const [emojiAnchor, setEmojiAnchor] = useState<HTMLElement | null>(null);
   const [range, setRange] = useState<[number, number]>([0, 0]);
   const [busy, setBusy] = useState(false);
-  /** Vídeo escolhido: vira figurinha animada com o trecho [vStart, vStart + vLen]. */
-  const [video, setVideo] = useState<{ file: File; duration: number; audio: AudioBuffer | null } | null>(null);
-  const [vStart, setVStart] = useState(0);
-  const [vLen, setVLen] = useState(3);
-  /** Usa o som do mesmo trecho do vídeo como áudio da figurinha. */
-  const [videoSound, setVideoSound] = useState(false);
-  const previewVideo = useRef<HTMLVideoElement>(null);
+  /** Vídeo escolhido: vira figurinha animada com o trecho, a área e o som escolhidos no editor. */
+  const [video, setVideo] = useState<{ file: File; duration: number; width: number; height: number; audio: AudioBuffer | null } | null>(null);
+  const [clip, setClip] = useState<VideoClip | null>(null);
+  const [videoEditor, setVideoEditor] = useState(false);
 
   useEffect(
     () => () => {
@@ -550,16 +547,23 @@ function StickerModal({
     try {
       const v = await loadVideo(url);
       const duration = v.duration && isFinite(v.duration) ? v.duration : 0;
+      const width = v.videoWidth;
+      const height = v.videoHeight;
       v.removeAttribute("src");
       if (!duration) throw new Error("sem duração");
       const audio = await decodeFile(f).catch(() => null);
       setImage(f);
-      setVideo({ file: f, duration, audio });
+      setVideo({ file: f, duration, width, height, audio });
+      const len = Math.min(duration, 3);
+      setClip({
+        start: 0,
+        len,
+        crop: defaultCrop(width, height),
+        audio: audio && !buf ? [0, Math.min(len, audio.duration)] : null,
+      });
       setAnimated(true);
-      setVStart(0);
-      setVLen(Math.min(duration, 3));
-      setVideoSound(!!audio && !buf);
       setPreview(url);
+      setVideoEditor(true);
       if (!name) setName(f.name.replace(/\.[^.]+$/, "").slice(0, 32));
     } catch {
       URL.revokeObjectURL(url);
@@ -592,7 +596,7 @@ function StickerModal({
     }
   };
 
-  const soundFromVideo = !!video?.audio && videoSound;
+  const soundFromVideo = !!video?.audio && !!clip?.audio;
   const hasAudio = editing ? !!editing.audioUrl : !!buf || soundFromVideo;
   const canSubmit = !!name.trim() && (editing ? true : !!image) && !busy;
 
@@ -605,7 +609,7 @@ function StickerModal({
         saved = await stickerApi.update(serverId, editing.id, { name: name.trim(), emoji });
       } else {
         const file = video
-          ? await videoToSticker(preview!, vStart, vLen)
+          ? await videoToSticker(preview!, clip!.start, clip!.len, clip!.crop)
           : animated
             ? image!
             : await staticSticker(image!);
@@ -615,7 +619,7 @@ function StickerModal({
         const img = await api.uploadAttachment(file, `${name.trim().slice(0, 32) || "figurinha"}.${ext}`);
         let audioId: string | null = null;
         const sound = soundFromVideo ? video!.audio! : buf;
-        const [a0, a1] = soundFromVideo ? [vStart, Math.min(vStart + vLen, video!.audio!.duration)] : range;
+        const [a0, a1] = soundFromVideo ? clip!.audio! : range;
         if (sound && a1 - a0 > 0.05) {
           const cut = await resampleAudio(sound, a0, a1);
           const wav = trimToWav(cut, 0, cut.duration);
@@ -658,31 +662,15 @@ function StickerModal({
           <button
             type="button"
             disabled={!!editing}
-            onClick={() => imageInput.current?.click()}
-            title={editing ? undefined : "Escolher imagem"}
+            onClick={() => (video ? setVideoEditor(true) : imageInput.current?.click())}
+            title={editing ? undefined : video ? "Editar vídeo" : "Escolher imagem"}
             className={cx(
               "relative flex aspect-square w-32 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-dashed border-edge bg-rail",
               !editing && "hover:border-soft",
             )}
           >
-            {preview && video ? (
-              <video
-                ref={previewVideo}
-                src={preview}
-                autoPlay
-                muted
-                playsInline
-                onLoadedData={(e) => (e.currentTarget.currentTime = vStart)}
-                onTimeUpdate={(e) => {
-                  const v = e.currentTarget;
-                  if (v.currentTime >= vStart + vLen || v.currentTime < vStart - 0.3) v.currentTime = vStart;
-                }}
-                onEnded={(e) => {
-                  e.currentTarget.currentTime = vStart;
-                  void e.currentTarget.play();
-                }}
-                className="h-full w-full object-contain"
-              />
+            {preview && video && clip ? (
+              <ClipPreview url={preview} width={video.width} height={video.height} clip={clip} />
             ) : preview && editing && isVideoSticker(editing) ? (
               <StickerMedia sticker={editing} />
             ) : preview ? (
@@ -720,61 +708,16 @@ function StickerModal({
           />
         </div>
 
-        {video && !editing && (
-          <div className="rounded-lg bg-main p-3">
-            <span className={label}>Trecho do vídeo</span>
-            <label className="mb-2 flex items-center gap-3 text-xs text-muted">
-              <span className="w-14 shrink-0">Início</span>
-              <input
-                type="range"
-                min={0}
-                max={Math.max(0, video.duration - vLen)}
-                step={0.1}
-                value={vStart}
-                onChange={(e) => {
-                  const t = Number(e.target.value);
-                  setVStart(t);
-                  if (previewVideo.current) previewVideo.current.currentTime = t;
-                }}
-                className="flex-1 accent-accent"
-              />
-              <span className="w-12 shrink-0 text-right font-semibold text-fg tabular-nums">{vStart.toFixed(1)}s</span>
-            </label>
-            <label className="flex items-center gap-3 text-xs text-muted">
-              <span className="w-14 shrink-0">Duração</span>
-              <input
-                type="range"
-                min={0.5}
-                max={Math.max(0.5, Math.min(MAX_STICKER_VIDEO_SECONDS, video.duration))}
-                step={0.1}
-                value={vLen}
-                onChange={(e) => {
-                  const l = Number(e.target.value);
-                  setVLen(l);
-                  setVStart((t) => Math.min(t, Math.max(0, video.duration - l)));
-                }}
-                className="flex-1 accent-accent"
-              />
-              <span className="w-12 shrink-0 text-right font-semibold text-sun tabular-nums">{vLen.toFixed(1)}s</span>
-            </label>
-            <label
-              className={cx(
-                "mt-3 flex items-center gap-2 text-sm",
-                video.audio ? "cursor-pointer text-fg" : "cursor-not-allowed text-muted",
-              )}
-            >
-              <input
-                type="checkbox"
-                disabled={!video.audio}
-                checked={soundFromVideo}
-                onChange={(e) => setVideoSound(e.target.checked)}
-                className="accent-accent"
-              />
-              {video.audio ? "Com o som deste trecho (toca quando alguém clicar)" : "Esse vídeo não tem som"}
-            </label>
-            <p className="mt-1.5 text-[11px] text-muted">
-              Até {MAX_STICKER_VIDEO_SECONDS} segundos. A figurinha fica rodando sem som; o som, se você quiser, toca no clique.
-            </p>
+        {video && clip && !editing && (
+          <div className="flex items-center gap-3 rounded-lg bg-main p-3 text-sm">
+            <Icons.Video size={18} className="shrink-0 text-muted" />
+            <span className="min-w-0 flex-1 text-soft">
+              Trecho de {clip.len.toFixed(1)}s, zoom de {(Math.min(video.width, video.height) / clip.crop.size).toFixed(1)}x
+              {clip.audio ? `, com ${(clip.audio[1] - clip.audio[0]).toFixed(1)}s do som do vídeo` : ", sem o som do vídeo"}
+            </span>
+            <Button variant="subtle" className="shrink-0 px-3 py-1.5" onClick={() => setVideoEditor(true)}>
+              Editar vídeo
+            </Button>
           </div>
         )}
 
@@ -871,7 +814,49 @@ function StickerModal({
           </div>
         )}
       </div>
+      {videoEditor && video && clip && preview && (
+        <VideoStickerEditor
+          url={preview}
+          duration={video.duration}
+          width={video.width}
+          height={video.height}
+          audio={video.audio}
+          initial={clip}
+          onClose={() => setVideoEditor(false)}
+          onDone={(c) => {
+            setClip(c);
+            setVideoEditor(false);
+          }}
+        />
+      )}
     </Modal>
+  );
+}
+
+/** Figurinha de vídeo na prévia: só a área quadrada, rodando o trecho em loop. */
+function ClipPreview({ url, width, height, clip }: { url: string; width: number; height: number; clip: VideoClip }) {
+  const box = 128;
+  const k = box / clip.crop.size;
+  return (
+    <span className="absolute inset-0 overflow-hidden">
+      <video
+        src={url}
+        autoPlay
+        muted
+        playsInline
+        onLoadedData={(e) => (e.currentTarget.currentTime = clip.start)}
+        onTimeUpdate={(e) => {
+          const v = e.currentTarget;
+          if (v.currentTime >= clip.start + clip.len || v.currentTime < clip.start - 0.3) v.currentTime = clip.start;
+        }}
+        onEnded={(e) => {
+          e.currentTarget.currentTime = clip.start;
+          void e.currentTarget.play();
+        }}
+        className="absolute max-w-none"
+        style={{ width: width * k, height: height * k, left: -clip.crop.x * k, top: -clip.crop.y * k }}
+      />
+    </span>
   );
 }
 

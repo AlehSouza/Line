@@ -292,11 +292,21 @@ export function loadVideo(url: string): Promise<HTMLVideoElement> {
  * Grava o trecho [start, start + len] do vídeo como um vídeo curto, mudo e leve (até 512 px),
  * que toca em loop como figurinha animada. Leva o tempo do próprio trecho.
  */
-export async function videoToSticker(url: string, start: number, len: number): Promise<Blob> {
+export async function videoToSticker(
+  url: string,
+  start: number,
+  len: number,
+  crop?: { x: number; y: number; size: number },
+): Promise<Blob> {
   const v = await loadVideo(url);
-  const scale = Math.min(1, 512 / Math.max(v.videoWidth, v.videoHeight));
-  const w = Math.max(2, Math.round((v.videoWidth * scale) / 2) * 2);
-  const h = Math.max(2, Math.round((v.videoHeight * scale) / 2) * 2);
+  // Com área quadrada: só ela entra, em até 512×512. Sem: o quadro inteiro em até 512 px.
+  const sw = crop ? crop.size : v.videoWidth;
+  const sh = crop ? crop.size : v.videoHeight;
+  const sx = crop ? crop.x : 0;
+  const sy = crop ? crop.y : 0;
+  const scale = Math.min(1, 512 / Math.max(sw, sh));
+  const w = Math.max(2, Math.round((sw * scale) / 2) * 2);
+  const h = Math.max(2, Math.round((sh * scale) / 2) * 2);
   const canvas = document.createElement("canvas");
   canvas.width = w;
   canvas.height = h;
@@ -309,7 +319,7 @@ export async function videoToSticker(url: string, start: number, len: number): P
     v.onseeked = () => r();
     v.currentTime = start;
   });
-  ctx.drawImage(v, 0, 0, w, h);
+  ctx.drawImage(v, sx, sy, sw, sh, 0, 0, w, h);
   const stream = canvas.captureStream(30);
   const rec = new MediaRecorder(stream, { ...(mime ? { mimeType: mime } : {}), videoBitsPerSecond: 1_200_000 });
   const chunks: Blob[] = [];
@@ -319,7 +329,7 @@ export async function videoToSticker(url: string, start: number, len: number): P
   await v.play();
   await new Promise<void>((r) => {
     const draw = () => {
-      ctx.drawImage(v, 0, 0, w, h);
+      ctx.drawImage(v, sx, sy, sw, sh, 0, 0, w, h);
       if (v.ended || v.currentTime >= start + len) return r();
       requestAnimationFrame(draw);
     };
