@@ -375,6 +375,8 @@ const icon = (C: LucideIcon) =>
 /** Ícone de um canal na lista: canais base têm o seu; voz = alto-falante; texto = #. */
 export function channelIcon(c: { type: string; base?: string; isPrivate?: boolean; nsfw?: boolean; stage?: boolean }) {
   switch (c.base) {
+    case 'welcome':
+      return Icons.UserPlus;
     case 'rules':
       return Icons.BookCheck;
     case 'announcements':

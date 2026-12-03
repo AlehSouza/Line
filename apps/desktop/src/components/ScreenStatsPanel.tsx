@@ -3,7 +3,7 @@
 import { useLine } from '@/lib/store';
 import type { SenderSummary } from '@line/shared';
 import { useScreenStats, type RecvStat, type SendStat } from '@/lib/screenStats';
-import { screenDiagnostics } from '@/lib/voice';
+import { SFU_STATS_KEY, screenDiagnostics } from '@/lib/voice';
 import { toast } from './Dialogs';
 import { cx } from './ui';
 
@@ -101,7 +101,7 @@ function Send({ list }: { list: [string, SendStat][] }) {
       )}
       {list.map(([id, s]) => (
         <p key={id} className="truncate">
-          <span className="font-semibold">{users[id]?.displayName ?? 'Alguém'}:</span> {s.width && s.height ? `${s.height}p` : '–'}
+          <span className="font-semibold">{id === SFU_STATS_KEY ? 'Servidor de mídia (todos)' : (users[id]?.displayName ?? 'Alguém')}:</span> {s.width && s.height ? `${s.height}p` : '–'}
           {s.fps} · {mbps(s.kbps)} de {mbps(s.capKbps)} · perda {pct(s.lossPct)} · RTT {ms(s.rttMs)}
           {s.limit !== 'none' && LIMIT[s.limit] ? ` · ${LIMIT[s.limit]}` : ''}
           {s.relay ? ' · TURN' : ''}

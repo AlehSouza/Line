@@ -39,6 +39,8 @@ mod ptt {
 #[cfg(target_os = "linux")]
 mod rtc;
 #[cfg(windows)]
+mod gpu_frame;
+#[cfg(windows)]
 mod screen;
 #[cfg(target_os = "macos")]
 mod screen_mac;
@@ -1183,6 +1185,8 @@ pub fn run() {
             screen::screen_sources,
             screen::screen_start,
             screen::screen_stop,
+            #[cfg(windows)]
+            screen::screen_set_size,
             games::game_running,
             ptt::ptt_set
         ])

@@ -1447,6 +1447,7 @@ impl Q<'_> {
             |r| r.get(0),
         ));
         if has {
+            self.ensure_welcome_channel(server_id);
             return;
         }
         let cat = new_id();
@@ -1467,10 +1468,12 @@ impl Q<'_> {
                 params![new_id(), server_id, cat, name, topic, 1000 + i as i64, base, now_iso()],
             ));
         }
+        self.ensure_welcome_channel(server_id);
     }
 
     /// Servidores que existiam antes dos canais base ganham os seus.
     pub fn ensure_all_base_channels(&self) {
+        self.ensure_all_welcome_channels();
         let ids = self.ids(
             "SELECT id FROM servers s WHERE NOT EXISTS (SELECT 1 FROM categories c WHERE c.server_id = s.id AND c.base = 1)",
             [],

@@ -19,7 +19,8 @@ import { bindScheduledSocket, loadScheduled } from './reminders';
 const previewContent = (c: string) =>
   c
     .replace(/^\[\[voz:[\w-]+:[\w-]+:[\w-]+\]\]\s?(.*)$/, '🔊 Convite para a chamada de voz $1')
-    .replace(/^\[\[musica:[^\]]*\]\]\s?([^\n]*)[\s\S]*$/, '🎵 Tocando agora: $1');
+    .replace(/^\[\[musica:[^\]]*\]\]\s?([^\n]*)[\s\S]*$/, '🎵 Tocando agora: $1')
+    .replace(/^\[\[figurinha:[\w-]+\]\]\s?(?:Figurinha:\s?)?([^\n]*)$/, 'Enviou uma figurinha: $1');
 
 type LineSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 

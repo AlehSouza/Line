@@ -22,6 +22,7 @@ import { StickerButton, StickerMessage } from './Stickers';
 import { STICKER_FEATURE, stickerContent, stickerFromContent, type Sticker } from '@/lib/stickers';
 import { GameShareCard, gameFromContent } from './GameCard';
 import { BotTag, CommandNotice, commandFromContent, controlCommand, MusicAnnounceCard, musicFromContent, MusicSearching, SlashPicker, stopCommand, type SlashPickerHandle } from './Music';
+import { WelcomeNotice, welcomeFromContent } from './Onboarding';
 import { loadMessages, mentionsMe as messageMentionsMe, sendTyping } from '@/lib/session';
 import { MentionPicker, useMentionContext, type MentionPickerHandle } from './Mentions';
 import { actions, dmTitle, mentionsToText, withoutCardCodes, channelPermsOf, textToMentions, useCan, useLine } from '@/lib/store';
@@ -256,9 +257,9 @@ export function ThreadPanel({ thread }: { thread: Channel }) {
           </button>
         </div>
       </header>
-      {forum && <PostTagsBar post={thread} forum={forum} />}
       <MessageList
         channel={thread}
+        forum={forum}
         title={thread.name}
         footer={<Composer ref={composer} channel={thread} placeholder="Responder…" />}
       />
@@ -357,7 +358,7 @@ function useFileDrop(composer: RefObject<ComposerHandle | null>) {
   };
 }
 
-function MessageList({ channel, title, footer }: { channel: Channel; title: string; footer?: ReactNode }) {
+function MessageList({ channel, title, footer, forum }: { channel: Channel; title: string; footer?: ReactNode; forum?: Channel }) {
   const bucket = useLine((s) => s.messages[channel.id]);
   const meId = useLine((s) => s.me?.id);
   const myUsername = useLine((s) => s.me?.username);
@@ -393,7 +394,8 @@ function MessageList({ channel, title, footer }: { channel: Channel; title: stri
     const onEditLast = (e: Event) => {
       if ((e as CustomEvent<string>).detail !== channel.id) return;
       const list = useLine.getState().messages[channel.id]?.items ?? [];
-      const last = [...list].reverse().find((m) => m.author.id === meId);
+      // Figurinha não se edita: pula para a última mensagem que dá para editar.
+      const last = [...list].reverse().find((m) => m.author.id === meId && !stickerFromContent(m.content));
       if (!last) return;
       setEditing(last.id);
       window.setTimeout(() => {
@@ -406,6 +408,20 @@ function MessageList({ channel, title, footer }: { channel: Channel; title: stri
 
   const items = bucket?.items ?? EMPTY;
   const mediaRuns = useMemo(() => mediaRunsOf(items), [items]);
+  // Post de fórum: a primeira mensagem (e as mídias que vieram junto) é o próprio post, em destaque no topo.
+  const postStart = !!forum && !!bucket && !bucket.hasMore;
+  const opening = useMemo(() => {
+    if (!postStart || !items.length) return [] as Message[];
+    const first = items[0]!;
+    const t0 = new Date(first.createdAt).getTime();
+    const out = [first];
+    for (const m of items.slice(1)) {
+      if (m.author.id !== first.author.id || m.content || !m.attachments.length || new Date(m.createdAt).getTime() - t0 > 60_000) break;
+      out.push(m);
+    }
+    return out;
+  }, [postStart, items]);
+  const openingIds = useMemo(() => new Set(opening.map((m) => m.id)), [opening]);
   const content = useRef<HTMLDivElement>(null);
   const isThread = channel.type === 'thread';
   const starter = useLine((s) =>
@@ -492,7 +508,67 @@ function MessageList({ channel, title, footer }: { channel: Channel; title: stri
   return (
     <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]">
       <div ref={content} className={cx('flex flex-col', isThread ? 'pb-2' : 'min-h-full justify-end pb-4')}>
-        {bucket && !bucket.hasMore && isThread && (
+        {postStart && forum && (
+          <div className="px-3 pt-3">
+            <div className="overflow-hidden rounded-xl border border-accent/40 bg-side pb-2 shadow-sm">
+              <div className="px-4 pt-4">
+                <h2 className="text-xl leading-snug font-bold break-words">{withoutCardCodes(mentionsToText(channel.name, channel.serverId))}</h2>
+                {opening[0] &&
+                  (() => {
+                    const m = opening[0];
+                    const author = users[m.author.id] ?? m.author;
+                    const name = nameOf(m.author.id, author.displayName);
+                    return (
+                      <div className="mt-2 flex min-w-0 items-center gap-2 text-sm">
+                        <Avatar name={name} color={author.avatarColor} src={author.avatarUrl} size={24} />
+                        <span className="truncate font-semibold" style={{ color: colorOf(m.author.id) }}>
+                          {name}
+                        </span>
+                        <span className="shrink-0 text-xs text-muted">{formatMessageTime(m.createdAt)}</span>
+                      </div>
+                    );
+                  })()}
+              </div>
+              <PostTagsBar post={channel} forum={forum} />
+              <div className="mt-1">
+                {opening.map((m) => {
+                  if (mediaRuns.hidden.has(m.id)) return null;
+                  const author = users[m.author.id] ?? m.author;
+                  const grouped = true;
+                  return (
+                    <MessageRow
+                      key={m.id}
+                highlighted={highlight === m.id}
+                message={m}
+                authorName={nameOf(m.author.id, author.displayName)}
+                authorColor={author.avatarColor}
+                nameColor={colorOf(m.author.id)}
+                mentionCtx={mentionCtx}
+                grouped={grouped}
+                gallery={mediaRuns.leaders.get(m.id)}
+                galleryThreads={mediaRuns.threads.get(m.id)}
+                galleryIds={mediaRuns.runIds.get(m.id)}
+                mine={m.author.id === meId}
+                canDelete={m.author.id === meId || canManageMessages}
+                canPin={!channel.id.startsWith('draft:') && (!channel.serverId || canManageMessages || canPinMessages)}
+                editing={editing === m.id}
+                onEdit={() => setEditing(m.id)}
+                onDoneEditing={() => setEditing(null)}
+                myUsername={myUsername}
+                      canThread={false}
+                      tight
+                    />
+                  );
+                })}
+              </div>
+            </div>
+            <div className="mt-4 mb-1 flex items-center gap-2 px-1 text-xs font-semibold text-muted">
+              <span className="shrink-0">{items.length - opening.length === 1 ? '1 resposta' : `${items.length - opening.length} respostas`}</span>
+              <span className="h-px flex-1 bg-edge" />
+            </div>
+          </div>
+        )}
+        {bucket && !bucket.hasMore && isThread && !forum && (
           <div className="pt-3">
             {starter ? (
               <ThreadStarter message={starter} only={onlyMediaOf(channel, starter)} myUsername={myUsername} mentionCtx={mentionCtx} />
@@ -533,10 +609,11 @@ function MessageList({ channel, title, footer }: { channel: Channel; title: stri
             !newDay &&
             !m.deleted &&
             !prev?.deleted &&
+            !openingIds.has(prev?.id ?? '') &&
             prev?.author.id === m.author.id &&
             new Date(m.createdAt).getTime() - new Date(prev.createdAt).getTime() < GROUP_WINDOW_MS;
           // Mídias seguidas (sem texto no meio) viram uma grade na primeira mensagem da sequência.
-          if (mediaRuns.hidden.has(m.id)) return null;
+          if (mediaRuns.hidden.has(m.id) || openingIds.has(m.id)) return null;
           const author = users[m.author.id] ?? m.author;
           // Item apagado com várias conversas (uma por mídia): uma linha para cada, como mensagens separadas.
           const deletedParts = m.deleted && threadsOf(m).length > 1 ? threadsOf(m) : [undefined];
@@ -878,7 +955,7 @@ function MessageRow({
   const canReply = showThreadAction || !!whole;
   const canForward = !message.poll && !del;
   const canReport = !mine && !message.author.bot && !del;
-  const canEdit = mine && !del && withText;
+  const canEdit = mine && !del && withText && !stickerFromContent(message.content);
 
   function reply() {
     if (whole) return actions.openThread(whole.id);
@@ -1147,6 +1224,10 @@ function MessageRow({
           message.content &&
           (stickerFromContent(message.content) ? (
             <StickerMessage stickerId={stickerFromContent(message.content)!} messageId={message.id} />
+          ) : welcomeFromContent(message.content) ? (
+            <WelcomeNotice data={welcomeFromContent(message.content)!} serverId={serverId}>
+              {renderMarkdown(welcomeFromContent(message.content)!.text, myUsername, mentionCtx)}
+            </WelcomeNotice>
           ) : voiceInviteFromContent(message.content) ? (
             <VoiceInviteCard invite={voiceInviteFromContent(message.content)!} />
           ) : musicFromContent(message.content) ? (
@@ -1366,6 +1447,10 @@ function ThreadStarter({ message, only, myUsername, mentionCtx }: { message: Mes
         {message.content &&
           (stickerFromContent(message.content) ? (
             <StickerMessage stickerId={stickerFromContent(message.content)!} messageId={message.id} />
+          ) : welcomeFromContent(message.content) ? (
+            <WelcomeNotice data={welcomeFromContent(message.content)!} serverId={serverId}>
+              {renderMarkdown(welcomeFromContent(message.content)!.text, myUsername, mentionCtx)}
+            </WelcomeNotice>
           ) : voiceInviteFromContent(message.content) ? (
             <VoiceInviteCard invite={voiceInviteFromContent(message.content)!} />
           ) : musicFromContent(message.content) ? (

@@ -16,6 +16,7 @@ import {
   Room,
   RoomEvent,
   Track,
+  VideoPreset,
 } from 'livekit-client';
 import { api } from './api';
 
@@ -66,7 +67,8 @@ async function ensureRoom(channelId: string): Promise<Room | null> {
     try {
       const [{ url, room: name, token }, iceServers] = await Promise.all([api.sfuToken(), hooks?.iceServers() ?? []]);
       if (name !== channelId || roomChannel !== channelId) return null;
-      const r = new Room({ adaptiveStream: false, dynacast: false, disconnectOnPageLeave: true });
+      // dynacast: camada que ninguém está recebendo para de ser codificada (menos peso no jogo de quem transmite).
+      const r = new Room({ adaptiveStream: false, dynacast: true, disconnectOnPageLeave: true });
       bindRoom(r);
       await r.connect(url, token, { autoSubscribe: false, rtcConfig: { iceServers } });
       if (roomChannel !== channelId) {
@@ -164,6 +166,11 @@ function drop(userId: string) {
   hooks?.onStream(userId, cur.key, null, cur.stream);
 }
 
+/** Já estou dentro da sala do canal, pronto para publicar na hora? */
+export function sfuConnected(channelId: string): boolean {
+  return !!room && roomChannel === channelId && room.state === 'connected';
+}
+
 /** Saber se dá para transmitir pelo servidor de mídia neste canal (entra na sala se der). */
 export async function sfuReady(channelId: string): Promise<boolean> {
   return !!(await ensureRoom(channelId));
@@ -176,6 +183,19 @@ export interface SfuScreenOptions {
   fps: number;
   /** Captura no tamanho real da fonte (ex.: monitor 1440p/4K): reduz no envio até a resolução escolhida. */
   scaleDown: number;
+  /**
+   * Versões menores enviadas junto (da menor para a maior). O servidor de mídia entrega a cada
+   * pessoa a maior que a internet dela aguenta: quem tem conexão fraca não trava e não puxa os
+   * outros para baixo.
+   */
+  layers?: SfuLayer[];
+}
+
+export interface SfuLayer {
+  width: number;
+  height: number;
+  kbps: number;
+  fps: number;
 }
 
 /** Publica a minha tela na sala. false = não deu (fica pela malha P2P). */
@@ -189,8 +209,9 @@ export async function sfuPublishScreen(channelId: string, stream: MediaStream, o
       source: Track.Source.ScreenShare,
       name: 'screen',
       stream: 'screen',
-      // Uma camada só, na qualidade escolhida: quem assiste tela quer ela inteira, não uma versão menor.
-      simulcast: false,
+      // A qualidade escolhida em cima e, se der, versões menores para quem tem internet fraca.
+      simulcast: !!o.layers?.length,
+      screenShareSimulcastLayers: o.layers?.map((l) => new VideoPreset(l.width, l.height, l.kbps * 1000, l.fps)),
       videoCodec: o.codec,
       backupCodec: false,
       screenShareEncoding: { maxBitrate: o.maxBitrate, maxFramerate: o.maxFramerate, priority: 'high' },
@@ -245,13 +266,22 @@ export async function sfuRetuneScreen(maxBitrate: number, maxFramerate: number, 
   if (!sender) return;
   try {
     const params = sender.getParameters();
-    const enc = params.encodings?.[0];
+    const encs = params.encodings ?? [];
+    // Com várias versões, a escolhida é a de menor redução; as menores mudam na mesma proporção.
+    const enc = encs.reduce<RTCRtpEncodingParameters | undefined>(
+      (best, e) => (!best || (e.scaleResolutionDownBy ?? 1) < (best.scaleResolutionDownBy ?? 1) ? e : best),
+      undefined,
+    );
     if (!enc) return;
     enc.maxBitrate = maxBitrate;
     enc.maxFramerate = maxFramerate;
     // Sem isto a tela ia pelo servidor de mídia no tamanho do monitor (1440p, 4K) com a taxa de 1080p:
     // imagem borrada e codificador sobrecarregado. A malha P2P já reduzia; aqui não.
-    if (scaleDown) enc.scaleResolutionDownBy = scaleDown;
+    if (scaleDown) {
+      const ratio = scaleDown / (enc.scaleResolutionDownBy ?? 1);
+      for (const e of encs) if (e !== enc) e.scaleResolutionDownBy = (e.scaleResolutionDownBy ?? 1) * ratio;
+      enc.scaleResolutionDownBy = scaleDown;
+    }
     await sender.setParameters(params);
   } catch {
     // fica com os parâmetros de antes
@@ -269,6 +299,34 @@ export async function sfuUnpublishScreen() {
     if (pub?.track) await r.localParticipant.unpublishTrack(pub.track, false).catch(() => {});
   }
 }
+
+/** De onde ler os números da minha tela no servidor de mídia (painel de estatísticas). */
+export function sfuSendStats(): { stats: StatsSource; trackId: string } | null {
+  const track = myVideo?.track;
+  if (!track) return null;
+  return { stats: { getStats: async () => (await track.getRTCStatsReport()) ?? new Map() }, trackId: track.mediaStreamTrack.id };
+}
+
+/** De onde ler os números da tela de `userId` que chega pelo servidor de mídia. */
+export function sfuRecvStats(userId: string): { stats: StatsSource; trackId: string; receiver?: RTCRtpReceiver } | null {
+  const p = room?.remoteParticipants.get(userId);
+  if (!p) return null;
+  for (const pub of p.trackPublications.values()) {
+    const track = pub.track;
+    if (pub.source === Track.Source.ScreenShare && pub.isSubscribed && track && 'receiver' in track) {
+      const receiver = (track as { receiver?: RTCRtpReceiver }).receiver;
+      return {
+        stats: { getStats: async () => (await track.getRTCStatsReport()) ?? new Map() },
+        trackId: track.mediaStreamTrack.id,
+        receiver,
+      };
+    }
+  }
+  return null;
+}
+
+/** Algo que entrega um relatório de estatísticas do WebRTC (conexão P2P ou trilha do servidor de mídia). */
+export type StatsSource = { getStats(): Promise<RTCStatsReport | Map<string, unknown>> };
 
 /** Estou transmitindo pelo servidor de mídia agora? */
 export const sfuPublishing = () => !!myVideo;

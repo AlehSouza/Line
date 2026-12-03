@@ -11,9 +11,11 @@
 //!    do sistema inteiro sem o próprio Line (para ninguém ouvir a própria voz de volta).
 //!
 //! Formato da memória: 64 bytes de cabeçalho (um u32 por espaço: 1 = quadro novo esperando a
-//! página, 0 = livre) e depois `SLOTS` espaços de `slot_size` bytes com pixels BGRA sem sobra.
+//! página, 0 = livre) e depois `SLOTS` espaços de `slot_size` bytes. Cada quadro vai em NV12 já
+//! reduzido pela placa de vídeo até a resolução escolhida (ver `gpu_frame`), ou, se a placa não
+//! deixar, em BGRA no tamanho cheio (`fmt` na mensagem do quadro diz qual).
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -33,8 +35,15 @@ use windows_capture::settings::{
     MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
 };
 
+use crate::gpu_frame::{self, GpuFrame};
+
 const SLOTS: usize = 3;
 const HEADER: usize = 64;
+
+/// Tamanho máximo do quadro enviado (0 = tamanho real). Muda na hora com `screen_set_size`, sem
+/// reabrir a captura.
+static MAX_W: AtomicU32 = AtomicU32::new(0);
+static MAX_H: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -140,11 +149,16 @@ struct Flags {
     session: u64,
     shared: Shared,
     frame_gap: Duration,
+    fps: u32,
     started: Instant,
 }
 
 struct Capture {
     flags: Flags,
+    /// Redução/conversão na placa de vídeo, recriada quando a fonte ou o tamanho escolhido muda.
+    gpu: Option<GpuFrame>,
+    /// A placa/driver recusou: segue no caminho antigo (BGRA) até o fim da sessão.
+    gpu_off: bool,
     /// Quando o próximo quadro pode sair. Avança de `frame_gap` em `frame_gap` (não a partir do
     /// último aceito), senão num monitor de 144Hz os 60fps viravam ~48fps.
     next: Option<Instant>,
@@ -164,7 +178,7 @@ impl GraphicsCaptureApiHandler for Capture {
     type Error = String;
 
     fn new(ctx: Context<Flags>) -> Result<Self, String> {
-        Ok(Self { flags: ctx.flags, next: None })
+        Ok(Self { flags: ctx.flags, gpu: None, gpu_off: false, next: None })
     }
 
     fn on_frame_arrived(&mut self, frame: &mut Frame, _: InternalCaptureControl) -> Result<(), String> {
@@ -181,6 +195,24 @@ impl GraphicsCaptureApiHandler for Capture {
         let Some(slot) = (0..SLOTS).find(|&i| unsafe { header.add(i).read_volatile() } == 0) else {
             return Ok(());
         };
+        let dst = (ptr + HEADER + slot * slot_size) as *mut u8;
+        let gap = self.flags.frame_gap;
+        let ts = now.duration_since(self.flags.started).as_micros() as u64;
+
+        // Caminho rápido: a placa reduz e converte, só o quadro pequeno vem para a memória.
+        if let Some((w, h, bt709)) = self.gpu_frame(frame, dst, slot_size) {
+            unsafe { header.add(slot).write_volatile(1) };
+            self.advance(now, gap);
+            post(
+                &self.flags.window,
+                format!(
+                    r#"{{"lineScreen":"frame","session":{},"slot":{slot},"w":{w},"h":{h},"ts":{ts},"fmt":"nv12","bt709":{bt709}}}"#,
+                    self.flags.session
+                ),
+            );
+            return Ok(());
+        }
+
         let mut buf = frame.buffer().map_err(|e| e.to_string())?;
         let (w, h, pitch) = (buf.width() as usize, buf.height() as usize, buf.row_pitch() as usize);
         let row = w * 4;
@@ -189,21 +221,16 @@ impl GraphicsCaptureApiHandler for Capture {
         }
         let raw = buf.as_raw_buffer();
         unsafe {
-            let dst = (ptr + HEADER + slot * slot_size) as *mut u8;
             for y in 0..h {
                 std::ptr::copy_nonoverlapping(raw.as_ptr().add(y * pitch), dst.add(y * row), row);
             }
             header.add(slot).write_volatile(1);
         }
-        let gap = self.flags.frame_gap;
-        // Depois de uma pausa longa, recomeça do agora em vez de soltar uma rajada de quadros.
-        let base = self.next.map_or(now, |n| n.max(now - gap));
-        self.next = Some(base + gap);
-        let ts = now.duration_since(self.flags.started).as_micros() as u64;
+        self.advance(now, gap);
         post(
             &self.flags.window,
             format!(
-                r#"{{"lineScreen":"frame","session":{},"slot":{slot},"w":{w},"h":{h},"ts":{ts}}}"#,
+                r#"{{"lineScreen":"frame","session":{},"slot":{slot},"w":{w},"h":{h},"ts":{ts},"fmt":"bgra"}}"#,
                 self.flags.session
             ),
         );
@@ -217,6 +244,49 @@ impl GraphicsCaptureApiHandler for Capture {
             format!(r#"{{"lineScreen":"ended","session":{}}}"#, self.flags.session),
         );
         Ok(())
+    }
+}
+
+impl Capture {
+    /// Próximo quadro permitido. Depois de uma pausa longa recomeça do agora em vez de soltar uma
+    /// rajada de quadros.
+    fn advance(&mut self, now: Instant, gap: Duration) {
+        let base = self.next.map_or(now, |n| n.max(now - gap));
+        self.next = Some(base + gap);
+    }
+
+    /// Reduz/converte na placa e escreve em `dst`. `None`: use o caminho antigo.
+    fn gpu_frame(&mut self, frame: &Frame, dst: *mut u8, cap: usize) -> Option<(u32, u32, bool)> {
+        if self.gpu_off {
+            return None;
+        }
+        let desc = *frame.desc();
+        let src = (desc.Width, desc.Height);
+        if src.0 < 2 || src.1 < 2 {
+            return None;
+        }
+        let want = gpu_frame::target_size(src.0, src.1, MAX_W.load(Ordering::Relaxed), MAX_H.load(Ordering::Relaxed));
+        if !self.gpu.as_ref().is_some_and(|g| g.src == src && g.dst == want) {
+            self.gpu = None;
+            match GpuFrame::new(frame.device(), frame.device_context(), src, desc.Format, want, self.flags.fps) {
+                Ok(g) => self.gpu = Some(g),
+                Err(err) => {
+                    tracing::warn!("redução na placa de vídeo indisponível, usando o processador: {err}");
+                    self.gpu_off = true;
+                    return None;
+                }
+            }
+        }
+        let g = self.gpu.as_mut()?;
+        match g.process(frame.as_raw_texture(), dst, cap) {
+            Ok(_) => Some((g.dst.0, g.dst.1, g.bt709)),
+            Err(err) => {
+                tracing::warn!("redução na placa de vídeo falhou, usando o processador: {err}");
+                self.gpu = None;
+                self.gpu_off = true;
+                None
+            }
+        }
     }
 }
 
@@ -278,10 +348,13 @@ pub async fn screen_start(
     id: String,
     fps: u32,
     audio: bool,
-    // Só o macOS usa (lá o sistema reduz a imagem); aqui a redução é feita no envio do WebRTC.
-    #[allow(unused_variables)] height: Option<u32>,
+    // Tamanho máximo do quadro (a placa de vídeo reduz até caber). Sem: tamanho real da fonte.
+    height: Option<u32>,
+    width: Option<u32>,
 ) -> Result<Started, String> {
     stop_session(&window);
+    MAX_W.store(width.unwrap_or(0), Ordering::Relaxed);
+    MAX_H.store(height.unwrap_or(0), Ordering::Relaxed);
     let item = parse(&id)?;
     let session = NEXT.fetch_add(1, Ordering::Relaxed);
     // Margem de 1/8 para janelas que passam um pouco do tamanho da tela.
@@ -327,6 +400,7 @@ pub async fn screen_start(
         session,
         shared: Shared { ptr, slot_size },
         frame_gap: Duration::from_micros(1_000_000 / fps as u64),
+        fps,
         started: Instant::now(),
     };
     let border = if GraphicsCaptureApi::is_border_settings_supported().unwrap_or(false) {
@@ -418,6 +492,13 @@ fn stop_session(window: &WebviewWindow) {
     }
     // Só fecha a memória depois que a captura parou de escrever nela.
     release_buffer(window);
+}
+
+/// Muda a resolução da transmissão sem reabrir a captura (vale a partir do próximo quadro).
+#[tauri::command]
+pub fn screen_set_size(width: Option<u32>, height: Option<u32>) {
+    MAX_W.store(width.unwrap_or(0), Ordering::Relaxed);
+    MAX_H.store(height.unwrap_or(0), Ordering::Relaxed);
 }
 
 #[tauri::command]

@@ -6,10 +6,14 @@ import { hasPerm, Perm } from "@line/shared";
 import { api, fileUrl } from "@/lib/api";
 import { placeAround, useFloating } from "@/lib/floating";
 import { decodeFile, trimToWav } from "@/lib/sounds";
-import { permsOf, useLine } from "@/lib/store";
+import { actions, permsOf, useLine } from "@/lib/store";
 import {
   ensureSticker,
   isAnimatedImage,
+  isVideoSticker,
+  loadVideo,
+  MAX_STICKER_VIDEO_SECONDS,
+  videoToSticker,
   loadStickers,
   MAX_STICKER_AUDIO_SECONDS,
   MAX_STICKERS,
@@ -121,6 +125,26 @@ function AudioBadge({ playing, size = 24 }: { playing?: boolean; size?: number }
         <Icons.Speaker size={size * 0.5} className="relative drop-shadow" />
       )}
     </span>
+  );
+}
+
+/** Imagem da figurinha; as feitas de vídeo tocam mudas em loop. */
+function StickerMedia({ sticker, className, lazy }: { sticker: Sticker; className?: string; lazy?: boolean }) {
+  const cls = cx("h-full w-full object-contain", className);
+  return isVideoSticker(sticker) ? (
+    <video
+      src={fileUrl(sticker.url)}
+      autoPlay
+      loop
+      muted
+      playsInline
+      disablePictureInPicture
+      preload={lazy ? "metadata" : "auto"}
+      className={cls}
+    />
+  ) : (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src={fileUrl(sticker.url)} alt={sticker.name} loading={lazy ? "lazy" : undefined} draggable={false} className={cls} />
   );
 }
 
@@ -299,8 +323,7 @@ function StickerPicker({
                       }}
                       className="relative aspect-square rounded-lg p-1 transition hover:bg-hover"
                     >
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={fileUrl(s.url)} alt={s.name} loading="lazy" className="h-full w-full object-contain" />
+                      <StickerMedia sticker={s} lazy />
                       {s.audioUrl && <AudioBadge size={20} playing={playing === `picker:${s.id}`} />}
                     </button>
                   ))}
@@ -338,19 +361,24 @@ export function StickerMessage({ stickerId, messageId }: { stickerId: string; me
     );
   if (!sticker) return <div className="mt-1 aspect-square w-40" />;
 
-  const img = (
-    // eslint-disable-next-line @next/next/no-img-element
-    <img
-      src={fileUrl(sticker.url)}
-      alt={`Figurinha: ${sticker.name}`}
-      draggable={false}
-      className="h-full w-full object-contain"
-    />
-  );
+  const img = <StickerMedia sticker={sticker} />;
   const title = `${sticker.name} · figurinha de ${sticker.serverName}`;
+  /** Clique duplo abre a figurinha em destaque, só para ver (sem reações nem respostas). */
+  const view = (e: React.MouseEvent) => {
+    e.preventDefault();
+    window.getSelection()?.removeAllRanges();
+    if (isVideoSticker(sticker))
+      actions.openModal({
+        kind: "gallery",
+        items: [{ url: fileUrl(sticker.url), filename: sticker.name, contentType: "video/webm" }],
+        index: 0,
+      });
+    else actions.openModal({ kind: "image", url: fileUrl(sticker.url), filename: sticker.name });
+  };
   return sticker.audioUrl ? (
     <button
       type="button"
+      onDoubleClick={view}
       title={`${title} · clique para ${playing ? "parar" : "ouvir"}`}
       onClick={() => toggleStickerAudio(messageId, sticker.audioUrl!)}
       className="relative mt-1 block aspect-square w-40 transition-transform active:scale-95"
@@ -359,7 +387,7 @@ export function StickerMessage({ stickerId, messageId }: { stickerId: string; me
       <AudioBadge playing={playing} size={28} />
     </button>
   ) : (
-    <div title={title} className="mt-1 aspect-square w-40">
+    <div title={title} onDoubleClick={view} className="mt-1 aspect-square w-40 cursor-zoom-in">
       {img}
     </div>
   );
@@ -432,8 +460,7 @@ export function StickerSettings({ serverId }: { serverId: string }) {
                 onClick={() => s.audioUrl && toggleStickerAudio(`settings:${s.id}`, s.audioUrl)}
                 className="relative mx-auto block aspect-square w-28 disabled:cursor-default"
               >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={fileUrl(s.url)} alt={s.name} className="h-full w-full object-contain" />
+                <StickerMedia sticker={s} />
                 {s.audioUrl && <AudioBadge size={24} playing={playing === `settings:${s.id}`} />}
               </button>
               <p className="mt-2 flex items-center gap-1.5 truncate text-sm font-medium">
@@ -503,6 +530,13 @@ function StickerModal({
   const [emojiAnchor, setEmojiAnchor] = useState<HTMLElement | null>(null);
   const [range, setRange] = useState<[number, number]>([0, 0]);
   const [busy, setBusy] = useState(false);
+  /** Vídeo escolhido: vira figurinha animada com o trecho [vStart, vStart + vLen]. */
+  const [video, setVideo] = useState<{ file: File; duration: number; audio: AudioBuffer | null } | null>(null);
+  const [vStart, setVStart] = useState(0);
+  const [vLen, setVLen] = useState(3);
+  /** Usa o som do mesmo trecho do vídeo como áudio da figurinha. */
+  const [videoSound, setVideoSound] = useState(false);
+  const previewVideo = useRef<HTMLVideoElement>(null);
 
   useEffect(
     () => () => {
@@ -511,8 +545,32 @@ function StickerModal({
     [preview],
   );
 
+  const pickVideo = async (f: File) => {
+    const url = URL.createObjectURL(f);
+    try {
+      const v = await loadVideo(url);
+      const duration = v.duration && isFinite(v.duration) ? v.duration : 0;
+      v.removeAttribute("src");
+      if (!duration) throw new Error("sem duração");
+      const audio = await decodeFile(f).catch(() => null);
+      setImage(f);
+      setVideo({ file: f, duration, audio });
+      setAnimated(true);
+      setVStart(0);
+      setVLen(Math.min(duration, 3));
+      setVideoSound(!!audio && !buf);
+      setPreview(url);
+      if (!name) setName(f.name.replace(/\.[^.]+$/, "").slice(0, 32));
+    } catch {
+      URL.revokeObjectURL(url);
+      toast("Esse formato de vídeo não abre aqui. Tente um MP4 ou WebM.", "error");
+    }
+  };
+
   const pickImage = async (f: File | undefined) => {
     if (!f) return;
+    if (f.type.startsWith("video/") || /\.(mp4|webm|mov|m4v|mkv|wmv|avi)$/i.test(f.name)) return pickVideo(f);
+    setVideo(null);
     if (!IMAGE_TYPES.includes(f.type)) return toast("Use uma imagem PNG, JPG, WebP ou GIF.", "error");
     const anim = await isAnimatedImage(f).catch(() => false);
     if (anim && f.size > 2 * 1024 * 1024) return toast("Figurinha animada pode ter no máximo 2 MB.", "error");
@@ -534,7 +592,8 @@ function StickerModal({
     }
   };
 
-  const hasAudio = editing ? !!editing.audioUrl : !!buf;
+  const soundFromVideo = !!video?.audio && videoSound;
+  const hasAudio = editing ? !!editing.audioUrl : !!buf || soundFromVideo;
   const canSubmit = !!name.trim() && (editing ? true : !!image) && !busy;
 
   const submit = async () => {
@@ -545,12 +604,20 @@ function StickerModal({
       if (editing) {
         saved = await stickerApi.update(serverId, editing.id, { name: name.trim(), emoji });
       } else {
-        const file = animated ? image! : await staticSticker(image!);
-        const ext = file.type === "image/webp" ? "webp" : file.type === "image/gif" ? "gif" : file.type === "image/jpeg" ? "jpg" : "png";
+        const file = video
+          ? await videoToSticker(preview!, vStart, vLen)
+          : animated
+            ? image!
+            : await staticSticker(image!);
+        if (file.size > 2 * 1024 * 1024) throw new Error("A figurinha ficou grande demais. Escolha um trecho mais curto.");
+        const ext =
+          file.type === "video/webm" ? "webm" : file.type === "video/mp4" ? "mp4" : file.type === "image/webp" ? "webp" : file.type === "image/gif" ? "gif" : file.type === "image/jpeg" ? "jpg" : "png";
         const img = await api.uploadAttachment(file, `${name.trim().slice(0, 32) || "figurinha"}.${ext}`);
         let audioId: string | null = null;
-        if (buf) {
-          const cut = await resampleAudio(buf, range[0], range[1]);
+        const sound = soundFromVideo ? video!.audio! : buf;
+        const [a0, a1] = soundFromVideo ? [vStart, Math.min(vStart + vLen, video!.audio!.duration)] : range;
+        if (sound && a1 - a0 > 0.05) {
+          const cut = await resampleAudio(sound, a0, a1);
           const wav = trimToWav(cut, 0, cut.duration);
           audioId = (await api.uploadAttachment(wav, `${name.trim().slice(0, 32) || "figurinha"}.wav`)).id;
         }
@@ -581,7 +648,7 @@ function StickerModal({
             Deixa pra lá
           </Button>
           <Button onClick={() => void submit()} disabled={!canSubmit}>
-            {busy ? "Salvando…" : editing ? "Salvar" : "Enviar"}
+            {busy ? (video ? "Preparando o vídeo…" : "Salvando…") : editing ? "Salvar" : "Enviar"}
           </Button>
         </div>
       }
@@ -598,7 +665,27 @@ function StickerModal({
               !editing && "hover:border-soft",
             )}
           >
-            {preview ? (
+            {preview && video ? (
+              <video
+                ref={previewVideo}
+                src={preview}
+                autoPlay
+                muted
+                playsInline
+                onLoadedData={(e) => (e.currentTarget.currentTime = vStart)}
+                onTimeUpdate={(e) => {
+                  const v = e.currentTarget;
+                  if (v.currentTime >= vStart + vLen || v.currentTime < vStart - 0.3) v.currentTime = vStart;
+                }}
+                onEnded={(e) => {
+                  e.currentTarget.currentTime = vStart;
+                  void e.currentTarget.play();
+                }}
+                className="h-full w-full object-contain"
+              />
+            ) : preview && editing && isVideoSticker(editing) ? (
+              <StickerMedia sticker={editing} />
+            ) : preview ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img src={preview} alt="" className="h-full w-full object-contain" />
             ) : (
@@ -613,7 +700,7 @@ function StickerModal({
             <p className="mt-1 text-xs text-muted">
               {editing
                 ? "A imagem e o áudio não mudam. Para trocar, exclua e envie de novo."
-                : "PNG, JPG ou WebP viram figurinha parada. GIF, WebP ou PNG animados viram figurinha animada (até 2 MB)."}
+                : "PNG, JPG ou WebP viram figurinha parada. GIF, WebP, PNG animado ou um trecho de vídeo viram figurinha animada."}
             </p>
             {!editing && (
               <Button variant="subtle" className="mt-2 px-3 py-1.5" onClick={() => imageInput.current?.click()}>
@@ -624,7 +711,7 @@ function StickerModal({
           <input
             ref={imageInput}
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
+            accept="image/png,image/jpeg,image/webp,image/gif,video/*,.mp4,.webm,.mov,.m4v,.mkv,.wmv,.avi"
             className="hidden"
             onChange={(e) => {
               void pickImage(e.target.files?.[0]);
@@ -632,6 +719,64 @@ function StickerModal({
             }}
           />
         </div>
+
+        {video && !editing && (
+          <div className="rounded-lg bg-main p-3">
+            <span className={label}>Trecho do vídeo</span>
+            <label className="mb-2 flex items-center gap-3 text-xs text-muted">
+              <span className="w-14 shrink-0">Início</span>
+              <input
+                type="range"
+                min={0}
+                max={Math.max(0, video.duration - vLen)}
+                step={0.1}
+                value={vStart}
+                onChange={(e) => {
+                  const t = Number(e.target.value);
+                  setVStart(t);
+                  if (previewVideo.current) previewVideo.current.currentTime = t;
+                }}
+                className="flex-1 accent-accent"
+              />
+              <span className="w-12 shrink-0 text-right font-semibold text-fg tabular-nums">{vStart.toFixed(1)}s</span>
+            </label>
+            <label className="flex items-center gap-3 text-xs text-muted">
+              <span className="w-14 shrink-0">Duração</span>
+              <input
+                type="range"
+                min={0.5}
+                max={Math.max(0.5, Math.min(MAX_STICKER_VIDEO_SECONDS, video.duration))}
+                step={0.1}
+                value={vLen}
+                onChange={(e) => {
+                  const l = Number(e.target.value);
+                  setVLen(l);
+                  setVStart((t) => Math.min(t, Math.max(0, video.duration - l)));
+                }}
+                className="flex-1 accent-accent"
+              />
+              <span className="w-12 shrink-0 text-right font-semibold text-sun tabular-nums">{vLen.toFixed(1)}s</span>
+            </label>
+            <label
+              className={cx(
+                "mt-3 flex items-center gap-2 text-sm",
+                video.audio ? "cursor-pointer text-fg" : "cursor-not-allowed text-muted",
+              )}
+            >
+              <input
+                type="checkbox"
+                disabled={!video.audio}
+                checked={soundFromVideo}
+                onChange={(e) => setVideoSound(e.target.checked)}
+                className="accent-accent"
+              />
+              {video.audio ? "Com o som deste trecho (toca quando alguém clicar)" : "Esse vídeo não tem som"}
+            </label>
+            <p className="mt-1.5 text-[11px] text-muted">
+              Até {MAX_STICKER_VIDEO_SECONDS} segundos. A figurinha fica rodando sem som; o som, se você quiser, toca no clique.
+            </p>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-3">
           <div>
@@ -687,7 +832,7 @@ function StickerModal({
           </div>
         </div>
 
-        {!editing && (
+        {!editing && !soundFromVideo && (
           <div>
             <span className={label}>Áudio (opcional)</span>
             {buf ? (

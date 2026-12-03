@@ -29,7 +29,15 @@ fn internal(message: &str) -> ApiError {
     ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", message)
 }
 
-const IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/gif"];
+/// Imagens e os vídeos curtos sem som que o app gera a partir de um vídeo.
+const IMAGE_TYPES: &[&str] = &[
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "image/gif",
+    "video/webm",
+    "video/mp4",
+];
 const AUDIO_TYPES: &[&str] = &["audio/wav", "audio/x-wav", "audio/wave"];
 
 pub fn router() -> Router<Arc<App>> {
@@ -133,7 +141,8 @@ async fn create(
     let image = tokio::fs::read(app.uploads_dir.join(&image_id))
         .await
         .map_err(|_| internal("Não deu para ler a imagem"))?;
-    let animated = is_animated(&image);
+    let is_video = image.len() > 8 && (image.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) || &image[4..8] == b"ftyp");
+    let animated = is_video || is_animated(&image);
     let mut audio_duration = 0.0;
     if let Some(a) = &audio_id {
         let bytes = tokio::fs::read(app.uploads_dir.join(a))

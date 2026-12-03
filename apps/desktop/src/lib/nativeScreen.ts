@@ -68,6 +68,8 @@ export interface NativeScreen {
   height: number;
   /** keepCapture: só solta esta captura, sem parar a do Rust (que já trocou para outra fonte). */
   stop: (keepCapture?: boolean) => void;
+  /** O Rust já manda os quadros na resolução escolhida (reduzidos pela placa de vídeo): o envio não precisa reduzir. */
+  scaledAtSource?: () => boolean;
   /** Desde quando a imagem está em "Transmissão pausada" (janela minimizada ou fechada), ou null. */
   pausedSince: () => number | null;
 }
@@ -107,7 +109,7 @@ const RESIZE_SETTLE_MS = 600;
 /** Começa a capturar a fonte e só resolve quando chega o primeiro quadro. */
 export async function startNativeScreen(
   id: string,
-  opts: { fps: number; audio: boolean; height: number; onEnded: () => void },
+  opts: { fps: number; audio: boolean; height: number; width?: number; onEnded: () => void },
 ): Promise<NativeScreen> {
   if (window.line?.platform === 'darwin' || window.line?.platform === 'linux') return startSocketScreen(id, opts);
   const wv = webview()!;
@@ -122,6 +124,8 @@ export async function startNativeScreen(
   let buffer: ArrayBuffer | null = null;
   let layout = { header: 64, slotSize: 0 };
   let stopped = false;
+  // Último quadro veio pronto da placa de vídeo (NV12 na resolução escolhida).
+  let scaled = false;
   let first: ((size: { w: number; h: number }) => void) | null = null;
   const firstFrame = new Promise<{ w: number; h: number }>((resolve) => (first = resolve));
 
@@ -294,6 +298,8 @@ export async function startNativeScreen(
       w: number;
       h: number;
       ts: number;
+      fmt?: 'nv12' | 'bgra';
+      bt709?: boolean;
       rate: number;
       ch: number;
       data: string;
@@ -322,15 +328,28 @@ export async function startNativeScreen(
         // codificar e tudo cai no codificador do processador, que não passa de ~25 fps em 1080p.
         const ew = m.w & ~1;
         const eh = m.h & ~1;
-        let frame = new VideoFrame(new Uint8Array(buffer, layout.header + m.slot * layout.slotSize, m.w * m.h * 4), {
-          format: 'BGRX',
-          codedWidth: m.w,
-          codedHeight: m.h,
-          visibleRect: { x: 0, y: 0, width: ew, height: eh },
-          displayWidth: ew,
-          displayHeight: eh,
-          timestamp: ts,
-        });
+        const at = layout.header + m.slot * layout.slotSize;
+        scaled = m.fmt === 'nv12';
+        // NV12: a placa de vídeo já reduziu e converteu (tamanho sempre par), o codificador usa direto.
+        let frame = scaled
+          ? new VideoFrame(new Uint8Array(buffer, at, (m.w * m.h * 3) / 2), {
+              format: 'NV12',
+              codedWidth: m.w,
+              codedHeight: m.h,
+              timestamp: ts,
+              colorSpace: m.bt709
+                ? { primaries: 'bt709', transfer: 'bt709', matrix: 'bt709', fullRange: false }
+                : { primaries: 'smpte170m', transfer: 'smpte170m', matrix: 'smpte170m', fullRange: false },
+            })
+          : new VideoFrame(new Uint8Array(buffer, at, m.w * m.h * 4), {
+              format: 'BGRX',
+              codedWidth: m.w,
+              codedHeight: m.h,
+              visibleRect: { x: 0, y: 0, width: ew, height: eh },
+              displayWidth: ew,
+              displayHeight: eh,
+              timestamp: ts,
+            });
         flags[m.slot] = 0;
         // Janela mudando de tamanho (alt+tab num jogo, trocar de modo de tela): cada tamanho novo
         // reinicia o codificador e trava a imagem de quem assiste. Enquanto o tamanho não firma,
@@ -407,7 +426,13 @@ export async function startNativeScreen(
   };
 
   try {
-    const res = await invoke<{ session: number }>('screen_start', { id, fps: opts.fps, audio: opts.audio });
+    const res = await invoke<{ session: number }>('screen_start', {
+      id,
+      fps: opts.fps,
+      audio: opts.audio,
+      width: opts.width ?? null,
+      height: opts.height,
+    });
     session = res.session;
     const i = pendingBuffers.findIndex((p) => p.session === session);
     if (i >= 0) {
@@ -422,7 +447,7 @@ export async function startNativeScreen(
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error('sem quadros')), 8000)),
     ]);
     const stream = new MediaStream(audio ? [video, audio] : [video]);
-    return { stream, width: size.w, height: size.h, stop: cleanup, pausedSince: () => pausedAt };
+    return { stream, width: size.w, height: size.h, stop: cleanup, pausedSince: () => pausedAt, scaledAtSource: () => scaled };
   } catch (err) {
     cleanup();
     // Espera o Rust soltar a captura: quem chamou pode tentar outra fonte logo em seguida.
@@ -589,6 +614,15 @@ export interface RunningGame {
 }
 
 /** Só o app do Windows sabe olhar os processos abertos; web, macOS e Linux não mostram o cartão. */
+/**
+ * Muda a resolução da captura do Windows sem reabrir (a placa de vídeo passa a reduzir até o
+ * tamanho novo a partir do próximo quadro). No macOS e Linux não faz nada.
+ */
+export function setNativeScreenSize(width: number, height: number): Promise<void> {
+  if (window.line?.platform === 'darwin' || window.line?.platform === 'linux') return Promise.resolve();
+  return invoke<void>('screen_set_size', { width, height }).catch(() => {});
+}
+
 export function hasGameDetection() {
   return typeof window !== 'undefined' && !!window.line?.isDesktop && window.line.platform === 'win32' && hasNativeScreen();
 }

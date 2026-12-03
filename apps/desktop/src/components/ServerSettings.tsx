@@ -54,7 +54,7 @@ export function ServerSettings({ serverId, initial, onClose }: { serverId: strin
     { id: 'stats', label: 'Estatísticas', show: isOwner },
     { id: 'tag', label: 'Tag do servidor', show: canServer },
     { id: 'roles', label: 'Cargos', show: canRoles },
-    { id: 'onboarding', label: 'Boas-vindas', show: canRoles },
+    { id: 'onboarding', label: 'Boas-vindas', show: canRoles || canServer },
     { id: 'members', label: 'Membros', show: canMembers },
     { id: 'notes', label: 'Notas e Atualizações', show: canServer },
     { id: 'emojis', label: 'Emojis', show: canEmojis },
@@ -143,7 +143,7 @@ export function ServerSettings({ serverId, initial, onClose }: { serverId: strin
           {section === 'roles' && canRoles && editing && (
             <RoleEditor serverId={serverId} roleId={editing} onSelect={setEditing} onBack={() => setEditing(null)} />
           )}
-          {section === 'onboarding' && canRoles && <OnboardingSettings serverId={serverId} />}
+          {section === 'onboarding' && (canRoles || canServer) && <OnboardingSettings serverId={serverId} canRoles={canRoles} canServer={canServer} />}
           {section === 'members' && canMembers && <MembersSection serverId={serverId} />}
           {section === 'notes' && canServer && <NotesSettings serverId={serverId} />}
           {section === 'emojis' && canEmojis && <EmojiSettings serverId={serverId} />}
@@ -956,6 +956,7 @@ export function NicknameDialog({ serverId, userId, onClose }: { serverId: string
 // ---------- Notas e Atualizações ----------
 
 const NOTES_HINTS: Record<string, string> = {
+  welcome: 'O Agente dá boas-vindas a quem entra e se despede de quem sai. As mensagens ficam na aba Boas-vindas.',
   rules: 'As regras do servidor. Só quem pode publicar escreve; os outros leem e reagem.',
   announcements: 'Novidades e avisos importantes para todo mundo.',
   events: 'O que vem por aí: encontros, campeonatos, lives.',

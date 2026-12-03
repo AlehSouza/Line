@@ -374,6 +374,9 @@ export const api = {
   onboarding: (serverId: string) => request<import('@/components/Onboarding').OnboardingConfig>('GET', `/servers/${enc(serverId)}/onboarding`),
   saveOnboarding: (serverId: string, cfg: { enabled: boolean; welcome: string; questions: import('@/components/Onboarding').OnboardingQuestion[] }) =>
     request<import('@/components/Onboarding').OnboardingConfig>('PUT', `/servers/${enc(serverId)}/onboarding`, cfg),
+  greetings: (serverId: string) => request<{ joinOn: boolean; joinText: string; leaveOn: boolean; leaveText: string }>('GET', `/servers/${enc(serverId)}/greetings`),
+  saveGreetings: (serverId: string, g: { joinOn: boolean; joinText: string; leaveOn: boolean; leaveText: string }) =>
+    request<{ joinOn: boolean; joinText: string; leaveOn: boolean; leaveText: string }>('PUT', `/servers/${enc(serverId)}/greetings`, g),
   answerOnboarding: (serverId: string, input: { optionIds: string[]; skip?: boolean }) =>
     request<{ member: Member | null }>('POST', `/servers/${enc(serverId)}/onboarding/answers`, input),
 

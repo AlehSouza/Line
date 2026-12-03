@@ -373,7 +373,7 @@ export function PostTagsBar({ post, forum }: { post: Channel; forum: Channel }) 
   };
 
   return (
-    <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-rail px-4 py-2">
+    <div className="flex flex-wrap items-center gap-1.5 px-4 pt-2">
       {editing
         ? tags.map((t) => <TagChip key={t.id} tag={t} small on={(post.tagIds ?? []).includes(t.id)} onClick={() => void toggle(t.id)} />)
         : mine.map((t) => <TagChip key={t.id} tag={t} small />)}

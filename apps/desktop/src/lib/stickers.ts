@@ -21,6 +21,8 @@ export interface Sticker {
   name: string;
   emoji: string;
   animated: boolean;
+  /** Animada feita a partir de um vídeo (toca como vídeo mudo em loop). */
+  video?: boolean;
   url: string;
   audioUrl: string | null;
   audioDuration: number;
@@ -30,6 +32,12 @@ export interface Sticker {
 
 export const MAX_STICKERS = 60;
 export const MAX_STICKER_AUDIO_SECONDS = 10;
+/** Trecho máximo de vídeo que vira figurinha animada. */
+export const MAX_STICKER_VIDEO_SECONDS = 8;
+
+/** A figurinha é um vídeo curto? */
+export const isVideoSticker = (s: Pick<Sticker, "url"> & { video?: boolean }) =>
+  s.video ?? /\.(webm|mp4)$/i.test(s.url);
 /** A mensagem com figurinha pede o app novo para aparecer. */
 export const STICKER_FEATURE = "sticker";
 
@@ -265,4 +273,63 @@ export async function resampleAudio(buf: AudioBuffer, start: number, end: number
   src.connect(ctx.destination);
   src.start(0, start, end - start);
   return ctx.startRendering();
+}
+
+/** Abre um vídeo do computador e devolve o elemento pronto (ou erro se o formato não abre aqui). */
+export function loadVideo(url: string): Promise<HTMLVideoElement> {
+  return new Promise((resolve, reject) => {
+    const v = document.createElement("video");
+    v.muted = true;
+    v.playsInline = true;
+    v.preload = "auto";
+    v.onloadeddata = () => (v.videoWidth ? resolve(v) : reject(new Error("sem imagem")));
+    v.onerror = () => reject(new Error("formato"));
+    v.src = url;
+  });
+}
+
+/**
+ * Grava o trecho [start, start + len] do vídeo como um vídeo curto, mudo e leve (até 512 px),
+ * que toca em loop como figurinha animada. Leva o tempo do próprio trecho.
+ */
+export async function videoToSticker(url: string, start: number, len: number): Promise<Blob> {
+  const v = await loadVideo(url);
+  const scale = Math.min(1, 512 / Math.max(v.videoWidth, v.videoHeight));
+  const w = Math.max(2, Math.round((v.videoWidth * scale) / 2) * 2);
+  const h = Math.max(2, Math.round((v.videoHeight * scale) / 2) * 2);
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d")!;
+  const mime =
+    ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm", "video/mp4"].find((m) =>
+      MediaRecorder.isTypeSupported(m),
+    ) ?? "";
+  await new Promise<void>((r) => {
+    v.onseeked = () => r();
+    v.currentTime = start;
+  });
+  ctx.drawImage(v, 0, 0, w, h);
+  const stream = canvas.captureStream(30);
+  const rec = new MediaRecorder(stream, { ...(mime ? { mimeType: mime } : {}), videoBitsPerSecond: 1_200_000 });
+  const chunks: Blob[] = [];
+  rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  const done = new Promise<void>((r) => (rec.onstop = () => r()));
+  rec.start();
+  await v.play();
+  await new Promise<void>((r) => {
+    const draw = () => {
+      ctx.drawImage(v, 0, 0, w, h);
+      if (v.ended || v.currentTime >= start + len) return r();
+      requestAnimationFrame(draw);
+    };
+    draw();
+  });
+  v.pause();
+  rec.stop();
+  await done;
+  stream.getTracks().forEach((t) => t.stop());
+  v.removeAttribute("src");
+  v.load();
+  return new Blob(chunks, { type: (mime || rec.mimeType || "video/webm").split(";")[0] });
 }

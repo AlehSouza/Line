@@ -17,6 +17,8 @@ pub struct Sticker {
     pub name: String,
     pub emoji: String,
     pub animated: bool,
+    /// A figurinha animada é um vídeo curto sem som (feito a partir de um vídeo).
+    pub video: bool,
     pub url: String,
     pub audio_url: Option<String>,
     pub audio_duration: f64,
@@ -24,7 +26,7 @@ pub struct Sticker {
     pub created_at: String,
 }
 
-const SELECT: &str = "SELECT st.*, i.filename AS image_name, a.filename AS audio_name, s.name AS server_name
+const SELECT: &str = "SELECT st.*, i.filename AS image_name, i.content_type AS image_type, a.filename AS audio_name, s.name AS server_name
      FROM server_stickers st
      JOIN attachments i ON i.id = st.image_id
      JOIN servers s ON s.id = st.server_id
@@ -42,6 +44,7 @@ fn from_row(r: &Row) -> rusqlite::Result<Sticker> {
         name: r.get("name")?,
         emoji: r.get("emoji")?,
         animated: r.get::<_, i64>("animated")? != 0,
+        video: r.get::<_, String>("image_type")?.starts_with("video/"),
         url: format!("/api/attachments/{image}/{}", url_segment(&image_name)),
         audio_url: match (audio, audio_name) {
             (Some(a), Some(n)) => Some(format!("/api/attachments/{a}/{}", url_segment(&n))),

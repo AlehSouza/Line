@@ -65,7 +65,7 @@ export const PATCH_NOTES: PatchNote[] = [
       {
         icon: 'image',
         title: 'Figurinhas do servidor',
-        text: 'Cada servidor agora pode ter as próprias figurinhas: paradas, animadas e, nas duas, com um áudio curto que toca quando alguém clica nela. Quem gerencia o servidor envia em Configurações do servidor, Figurinhas, e todo mundo manda pelo novo botão ao lado do GIF, inclusive nas conversas privadas.',
+        text: 'Cada servidor agora pode ter as próprias figurinhas: paradas, animadas e, nas duas, com um áudio curto que toca quando alguém clica nela. Quem gerencia o servidor envia em Configurações do servidor, Figurinhas, e todo mundo manda pelo novo botão ao lado do GIF, inclusive nas conversas privadas. Clique duas vezes numa figurinha para vê-la em destaque. Também dá para criar uma figurinha animada a partir de um trecho de vídeo, com ou sem o som dele.',
       },
       {
         icon: 'eye',
@@ -76,6 +76,11 @@ export const PATCH_NOTES: PatchNote[] = [
         icon: 'shield',
         title: 'Boas-vindas e escolha de cargos',
         text: 'Quem entra num servidor agora pode responder algumas perguntas sobre o que curte e ganha os cargos das respostas sozinho. O dono monta as perguntas em Config. do servidor, na aba Boas-vindas, e quem já está no servidor escolhe os seus em "Escolher cargos", no menu do servidor.',
+      },
+      {
+        icon: 'sparkles',
+        title: 'Canal de boas-vindas',
+        text: 'Em Notas e Atualizações agora tem o canal Boas-vindas: o Agente dá oi para quem chega e um tchauu para quem sai. Na aba Boas-vindas das configurações você escreve as mensagens com tags como {membro} e {servidor}, e quem acabou de chegar ganha ali mesmo o botão para escolher os próprios cargos.',
       },
       {
         icon: 'clock',
@@ -131,6 +136,31 @@ export const PATCH_NOTES: PatchNote[] = [
     improvements: [
       {
         icon: 'message',
+        title: 'Post do fórum em destaque',
+        text: 'Ao abrir um post de fórum, o título, quem postou, as tags e o texto com as fotos aparecem num cartão no topo, separado das respostas logo abaixo.',
+      },
+      {
+        icon: 'monitor',
+        title: 'Cada um assiste na qualidade que a internet aguenta',
+        text: 'Em chamadas com três pessoas ou mais, quem está com a internet fraca recebe a transmissão numa versão mais leve e continua assistindo sem travar, enquanto o resto da sala segue na qualidade cheia.',
+      },
+      {
+        icon: 'zap',
+        title: 'Números da transmissão em chamadas cheias',
+        text: 'O painel de estatísticas da transmissão agora também mostra resolução, FPS, perda e atraso nas chamadas com três pessoas ou mais, tanto para quem transmite quanto para quem assiste.',
+      },
+      {
+        icon: 'monitor',
+        title: 'Transmitir sem pesar no seu jogo',
+        text: 'No app do Windows, a imagem da sua tela agora é preparada pela placa de vídeo antes de sair. O seu computador fica mais livre para o jogo ou aplicativo que você está usando, e a transmissão roda mais leve e estável, principalmente em monitores 1440p e 4K.',
+      },
+      {
+        icon: 'zap',
+        title: 'Transmissão que começa no clique',
+        text: 'Escolheu a tela e clicou em transmitir: pronto, já está ao vivo. O Line deixa tudo preparado enquanto você escolhe o que mostrar, então não tem mais espera para começar, nem em chamadas cheias.',
+      },
+      {
+        icon: 'message',
         title: 'Menções mais certeiras',
         text: 'Ao digitar só @, o agente do servidor continua aparecendo em primeiro. Começou a escrever um nome depois do @? A lista mostra primeiro quem mais combina com o que você digitou, e o agente só aparece se o nome dele bater.',
       },
@@ -156,6 +186,16 @@ export const PATCH_NOTES: PatchNote[] = [
       },
     ],
     fixes: [
+      {
+        icon: 'image',
+        title: 'Aviso de figurinha legível',
+        text: 'Quando alguém manda uma figurinha, a notificação agora diz "Enviou uma figurinha" em vez de mostrar um código estranho.',
+      },
+      {
+        icon: 'message',
+        title: 'Seta para cima depois de uma figurinha',
+        text: 'Apertar a seta para cima para editar a última mensagem não tenta mais abrir uma figurinha: vai direto para a sua última mensagem de texto.',
+      },
       {
         icon: 'monitor',
         title: 'Transmissão sem "Carregando" piscando',

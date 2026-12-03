@@ -116,6 +116,7 @@ pub fn router(app: Arc<App>, socket_layer: SocketIoLayer) -> Router {
         .route("/servers/{id}/roles/order", put(reorder_roles))
         .route("/servers/{id}/onboarding", get(get_onboarding).put(put_onboarding))
         .route("/servers/{id}/onboarding/answers", post(answer_onboarding))
+        .route("/servers/{id}/greetings", get(get_greetings).put(put_greetings))
         .route(
             "/servers/{id}/members/{user_id}/roles/{role_id}",
             put(add_member_role).delete(remove_member_role),
@@ -1671,6 +1672,7 @@ async fn leave_server(State(app): S, Me(me): Me, Path(id): Path<String>) -> Res 
         return Err(bad_request("O dono não pode sair; exclua o servidor"));
     }
     remove_from_server(&app, &q, &server.id, &me);
+    greet(&app, &q, &server.id, &me, false);
     no_content()
 }
 
@@ -1691,6 +1693,7 @@ async fn kick_member(State(app): S, Me(me): Me, Path((id, target)): Path<(String
         ));
     }
     remove_from_server(&app, &q, &server.id, &target);
+    greet(&app, &q, &server.id, &target, false);
     no_content()
 }
 
@@ -2000,6 +2003,7 @@ fn join(app: &App, q: &Q, me: &str, server: Server) -> Server {
     let member = q.add_member(&server.id, me);
     app.to_server(&server.id, "member:add", &member);
     app.join_server(me, &server.id);
+    greet(app, q, &server.id, me, true);
     let fresh = q.for_viewer(q.server(&server.id).unwrap_or(server), me);
     app.to_user(me, "server:create", &fresh);
     app.broadcast_presence(q, me);
@@ -4603,4 +4607,64 @@ async fn answer_onboarding(State(app): S, Me(me): Me, Path(id): Path<String>, b:
     roles_changed(&app, &q, &id);
     sync_visibility(&app, &q, &id, before);
     ok(json!({ "member": member }))
+}
+
+// ----- canal Boas-vindas (o Agente recebe e se despede) -----
+
+/// O Agente escreve no canal Boas-vindas quando alguém entra (`joined`) ou sai.
+/// Conteúdo: `[[boasvindas:join|leave:<userId>]] texto`, que o app mostra como cartão.
+fn greet(app: &App, q: &Q, server_id: &str, user_id: &str, joined: bool) {
+    let g = q.greetings(server_id);
+    if (joined && !g.join_on) || (!joined && !g.leave_on) {
+        return;
+    }
+    let Some(channel_id) = q.welcome_channel_id(server_id) else {
+        return;
+    };
+    let Some(user) = q.public_user(user_id).filter(|u| !u.bot) else {
+        return;
+    };
+    let Some(server) = q.server(server_id) else {
+        return;
+    };
+    let name = q
+        .member(server_id, user_id)
+        .and_then(|m| m.nickname)
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| user.display_name.clone());
+    let template = if joined { &g.join_text } else { &g.leave_text };
+    // Quem saiu não recebe menção (não está mais no servidor): vira o nome em negrito.
+    let mention = if joined {
+        format!("@{}", user.username)
+    } else {
+        format!("**{name}**")
+    };
+    let text = crate::store::onboarding::fill_greeting(template, &mention, &name, &server.name, server.member_count);
+    let content = format!(
+        "[[boasvindas:{}:{}]] {}",
+        if joined { "join" } else { "leave" },
+        user_id,
+        text.trim()
+    );
+    app.bot_say(q, server_id, &channel_id, &content, &["welcome".to_string()]);
+}
+
+async fn get_greetings(State(app): S, Me(me): Me, Path(id): Path<String>) -> Res {
+    let q = app.store.q();
+    require_member(&q, &id, &me)?;
+    ok(q.greetings(&id))
+}
+
+async fn put_greetings(State(app): S, Me(me): Me, Path(id): Path<String>, b: Bytes) -> Res {
+    let q = app.store.q();
+    require_perm(&q, &id, &me, perms::MANAGE_SERVER)?;
+    let input = body::<crate::store::onboarding::Greetings>(&b)?;
+    let g = crate::store::onboarding::Greetings {
+        join_on: input.join_on,
+        join_text: clip(&input.join_text, 500),
+        leave_on: input.leave_on,
+        leave_text: clip(&input.leave_text, 500),
+    };
+    q.set_greetings(&id, &g);
+    ok(q.greetings(&id))
 }

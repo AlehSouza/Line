@@ -47,6 +47,7 @@ import {
   toggleDeafen,
   toggleMute,
   toggleScreen,
+  prepareScreenShare,
   toggleScreenMute,
   useVoice,
   declineCall,
@@ -2233,6 +2234,10 @@ export function ScreenShareModal({
   const [audio, setAudio] = useState(current?.audio ?? true);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Adianta o que a transmissão precisa enquanto a pessoa escolhe, para ela começar no clique.
+  useEffect(() => {
+    if (!switching) prepareScreenShare({ resolution, fps });
+  }, [switching, resolution, fps]);
   const alive = useRef(true);
   // Marca de novo ao montar: no modo de desenvolvimento o React monta, desmonta e monta outra vez,
   // e sem isso a caixa achava que já tinha fechado e ficava aberta depois que a transmissão começava.

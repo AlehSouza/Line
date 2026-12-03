@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { create } from 'zustand';
 import { api } from '@/lib/api';
 import { topPosition, useLine } from '@/lib/store';
@@ -233,7 +233,188 @@ function OnboardingDialog({ serverId, data, preview, onClose }: { serverId: stri
   );
 }
 
+// ---------- mensagens do Agente no canal Boas-vindas ----------
+
+export interface WelcomeData {
+  kind: 'join' | 'leave';
+  userId: string;
+  text: string;
+}
+
+const WELCOME_RE = /^\[\[boasvindas:(join|leave):([\w-]+)\]\]\s?([\s\S]*)$/;
+
+/** Mensagem do Agente "fulano entrou/saiu" (`[[boasvindas:join:<id>]] texto`). */
+export function welcomeFromContent(content: string): WelcomeData | null {
+  const r = WELCOME_RE.exec(content.trim());
+  return r ? { kind: r[1] as 'join' | 'leave', userId: r[2]!, text: r[3] ?? '' } : null;
+}
+
+/** Cartão da mensagem de boas-vindas/despedida. Quem acabou de chegar ganha o botão de escolher cargos. */
+export function WelcomeNotice({ data, serverId, children }: { data: WelcomeData; serverId?: string | null; children: ReactNode }) {
+  const meId = useLine((s) => s.me?.id);
+  const roles = useOnboardingEnabled(serverId ?? '');
+  const join = data.kind === 'join';
+  return (
+    <div className={cx('mt-1 flex max-w-xl items-start gap-3 rounded-xl border p-3', join ? 'border-accent/30 bg-accent/5' : 'border-edge bg-rail/50')}>
+      <span
+        className={cx('flex shrink-0 items-center justify-center rounded-full p-0', join ? 'bg-accent/15 text-accent' : 'bg-edge/60 text-muted')}
+        style={{ width: 36, height: 36, minWidth: 36, minHeight: 36, aspectRatio: '1 / 1' }}
+      >
+        {join ? <Icons.UserPlus size={18} /> : <Icons.Logout size={18} />}
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="text-[15px] leading-relaxed break-words whitespace-pre-wrap text-soft">{children}</div>
+        {join && roles && serverId && meId === data.userId && (
+          <Button className="mt-2" onClick={() => openOnboarding(serverId)}>
+            <Icons.Shield size={16} /> Escolher meus cargos
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // ---------- configuração (Config. do servidor → Boas-vindas) ----------
+
+interface Greetings {
+  joinOn: boolean;
+  joinText: string;
+  leaveOn: boolean;
+  leaveText: string;
+}
+
+const GREET_TAGS: { tag: string; hint: string }[] = [
+  { tag: '{membro}', hint: 'menciona a pessoa' },
+  { tag: '{nome}', hint: 'nome da pessoa' },
+  { tag: '{servidor}', hint: 'nome do servidor' },
+  { tag: '{membros}', hint: 'quantos membros agora' },
+];
+
+export function OnboardingSettings({ serverId, canRoles, canServer }: { serverId: string; canRoles: boolean; canServer: boolean }) {
+  return (
+    <div className="max-w-3xl">
+      <h2 className="text-xl font-bold">Boas-vindas</h2>
+      <p className="mt-1 text-sm text-soft">Receba bem quem chega: o Agente dá oi no canal Boas-vindas e a pessoa já escolhe os próprios cargos.</p>
+      {canServer && <GreetingsSettings serverId={serverId} />}
+      {canRoles && <ChooseRolesSettings serverId={serverId} />}
+    </div>
+  );
+}
+
+function GreetingsSettings({ serverId }: { serverId: string }) {
+  const server = useLine((s) => s.servers[serverId]);
+  const me = useLine((s) => s.me);
+  const [saved, setSaved] = useState<Greetings | null>(null);
+  const [g, setG] = useState<Greetings | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    api
+      .greetings(serverId)
+      .then((d) => {
+        setSaved(d);
+        setG(d);
+      })
+      .catch((e: Error) => setError(e.message));
+  }, [serverId]);
+
+  const fill = (t: string) =>
+    t
+      .replaceAll('{membro}', `@${me?.displayName ?? 'você'}`)
+      .replaceAll('{nome}', me?.displayName ?? 'você')
+      .replaceAll('{servidor}', server?.name ?? 'servidor')
+      .replaceAll('{membros}', String(server?.memberCount ?? 1))
+      .replaceAll('**', '');
+
+  const save = async () => {
+    if (!g) return;
+    setBusy(true);
+    setError('');
+    try {
+      const res = await api.saveGreetings(serverId, g);
+      setSaved(res);
+      setG(res);
+      toast('Mensagens do Agente salvas.');
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const dirty = JSON.stringify(g) !== JSON.stringify(saved);
+  const row = (kind: 'join' | 'leave') => {
+    if (!g) return null;
+    const on = kind === 'join' ? g.joinOn : g.leaveOn;
+    const text = kind === 'join' ? g.joinText : g.leaveText;
+    const set = (patch: Partial<Greetings>) => setG({ ...g, ...patch });
+    const setText = (t: string) => set(kind === 'join' ? { joinText: t } : { leaveText: t });
+    return (
+      <div className="rounded-xl border border-edge bg-side p-4">
+        <div className="flex items-center gap-4">
+          <div className="min-w-0 flex-1">
+            <p className="font-semibold">{kind === 'join' ? 'Dar boas-vindas a quem entra' : 'Se despedir de quem sai'}</p>
+            <p className="mt-0.5 text-xs text-muted">
+              {kind === 'join' ? 'O Agente escreve no canal Boas-vindas quando alguém entra no servidor.' : 'O Agente escreve no canal Boas-vindas quando alguém sai ou é expulso.'}
+            </p>
+          </div>
+          <Toggle on={on} onChange={(v) => set(kind === 'join' ? { joinOn: v } : { leaveOn: v })} />
+        </div>
+        {on && (
+          <>
+            <EmojiInput wrapClassName="mt-3" value={text} onChange={(e) => setText(e.target.value)} maxLength={500} placeholder="Escreva a mensagem" />
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <span className="text-xs text-muted">Tags:</span>
+              {GREET_TAGS.filter((t) => kind === 'join' || t.tag !== '{membro}').map((t) => (
+                <button
+                  key={t.tag}
+                  type="button"
+                  title={t.hint}
+                  onClick={() => setText(`${text}${text && !text.endsWith(' ') ? ' ' : ''}${t.tag}`)}
+                  className="rounded-md border border-edge bg-rail px-1.5 py-0.5 font-mono text-xs text-soft hover:border-accent hover:text-fg"
+                >
+                  {t.tag}
+                </button>
+              ))}
+            </div>
+            <p className="mt-2 truncate text-xs text-muted">
+              Prévia: <span className="text-soft">{fill(text)}</span>
+            </p>
+          </>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="mt-6">
+      <h3 className="text-lg font-bold">Canal de boas-vindas</h3>
+      <p className="mt-1 text-sm text-soft">
+        Fica em Notas e Atualizações, junto de Regras e Anúncios. Quem chega e tem perguntas de cargos para responder ganha o botão &quot;Escolher meus cargos&quot; na mensagem do Agente.
+      </p>
+      {!g ? (
+        <div className="mt-4">{error ? <ErrorText>{error}</ErrorText> : <p className="text-sm text-muted">Carregando…</p>}</div>
+      ) : (
+        <div className="mt-4 space-y-3">
+          {row('join')}
+          {row('leave')}
+          <ErrorText>{error}</ErrorText>
+          {dirty && (
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" disabled={busy} onClick={() => setG(saved)}>
+                Desfazer
+              </Button>
+              <Button disabled={busy} onClick={() => void save()}>
+                Salvar mensagens
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function Toggle({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) {
   return (
@@ -255,7 +436,7 @@ function Toggle({ on, onChange }: { on: boolean; onChange: (v: boolean) => void 
 const blankOption = (): OnboardingOption => ({ id: tmpId(), label: '', emoji: '', description: '', roleIds: [] });
 const blankQuestion = (): OnboardingQuestion => ({ id: tmpId(), title: '', multiple: true, required: false, options: [blankOption()] });
 
-export function OnboardingSettings({ serverId }: { serverId: string }) {
+function ChooseRolesSettings({ serverId }: { serverId: string }) {
   const [saved, setSaved] = useState<OnboardingConfig | null>(null);
   const [cfg, setCfg] = useState<OnboardingConfig | null>(null);
   const [busy, setBusy] = useState(false);
@@ -311,8 +492,8 @@ export function OnboardingSettings({ serverId }: { serverId: string }) {
   const ready = cfg.questions.filter((q) => q.title.trim() && q.options.some((o) => o.label.trim()));
 
   return (
-    <div className="max-w-3xl pb-24">
-      <h2 className="text-xl font-bold">Boas-vindas</h2>
+    <div className="pb-24">
+      <h3 className="mt-10 text-lg font-bold">Escolha de cargos</h3>
       <p className="mt-1 text-sm text-soft">
         Quem entrar no servidor responde algumas perguntas sobre os próprios interesses e ganha os cargos das respostas sozinho.
       </p>

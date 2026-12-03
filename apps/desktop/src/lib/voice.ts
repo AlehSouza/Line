@@ -5,10 +5,10 @@ import type { Socket } from 'socket.io-client';
 import { create } from 'zustand';
 import { defaultNoiseModel, disposeNoiseSuppressor, resumeNoiseSuppressor, suppressNoise, type NoiseModel } from './noise';
 import { api } from './api';
-import { detectGame, hasGameDetection, hasNativeScreen, startNativeScreen } from './nativeScreen';
+import { detectGame, hasGameDetection, hasNativeScreen, setNativeScreenSize, startNativeScreen } from './nativeScreen';
 import { hasPerm, Perm } from '@line/shared';
 import { actions, channelPermsOf, displayNameIn, useLine } from './store';
-import { isSfuStream, leaveSfu, setSfuHooks, SFU_PREFIX, sfuPrewarm, sfuPublishScreen, sfuRefresh, sfuReplaceScreen, sfuRetuneScreen, sfuUnpublishScreen, sfuWatch } from './sfu';
+import { sfuConnected, sfuReady, sfuRecvStats, sfuSendStats, type SfuLayer, isSfuStream, leaveSfu, setSfuHooks, SFU_PREFIX, sfuPrewarm, sfuPublishScreen, sfuRefresh, sfuReplaceScreen, sfuRetuneScreen, sfuUnpublishScreen, sfuWatch } from './sfu';
 import { toast } from '@/components/Dialogs';
 import { playSfx, sfxLoop, startSfxLoop, stopSfxLoop } from './sfx';
 import { needsNsfwGate } from './nsfwGate';
@@ -470,7 +470,19 @@ const getV = useVoice.getState;
  */
 const SFU_MIN_OTHERS = 2;
 /** Quanto a entrada no servidor de mídia pode atrasar o começo da transmissão antes de ir por P2P. */
-const SFU_PUBLISH_TIMEOUT_MS = 4000;
+const SFU_PUBLISH_TIMEOUT_MS = 1500;
+/** Linha do painel de estatísticas com o envio da minha tela para o servidor de mídia. */
+export const SFU_STATS_KEY = 'sfu';
+
+/**
+ * O seletor de tela abriu: adianta o que a transmissão precisa (codecs da placa de vídeo e, em
+ * chamada com 3+ pessoas, a entrada na sala do servidor de mídia), para ela começar no clique.
+ */
+export function prepareScreenShare(q: ScreenQuality = getV().screenQuality) {
+  void detectHardwareCodecs(q.resolution, q.fps);
+  const here = getV().channelId;
+  if (here && !getV().screen && othersIn(here) >= SFU_MIN_OTHERS) void sfuReady(here);
+}
 let screenViaSfu = false;
 /** Id anunciado da minha tela: com o prefixo, quem assiste sabe que ela vem pelo servidor de mídia. */
 const screenAnnounceId = (screen: MediaStream | null) => (screen ? (screenViaSfu ? SFU_PREFIX + screen.id : screen.id) : null);
@@ -1804,15 +1816,18 @@ export async function toggleCamera() {
 /** Captura do seletor próprio (Windows): para quando a tela parar e tamanho real da fonte. */
 let nativeStop: ((keepCapture?: boolean) => void) | null = null;
 let screenSize: { width: number; height: number } | null = null;
+/** A captura do Windows já entrega na resolução escolhida (placa de vídeo): o envio não reduz de novo. */
+let screenScaledAtSource: (() => boolean) | null = null;
 /** Sobe a cada captura nova: o "acabou" de uma captura já trocada não derruba a transmissão. */
 let screenGen = 0;
 
 /** Abre a captura (seletor do Line ou do navegador) sem mexer na chamada. */
 async function openScreen(source: { id: string; audio: boolean } | undefined, gen: number) {
   const { resolution, fps } = getV().screenQuality;
-  // Descobre antes quais codecs a placa de vídeo codifica: a escolha do codec é feita na hora de
-  // adicionar a tela na conexão, sem tempo para perguntar.
-  await detectHardwareCodecs(resolution, fps);
+  // Descobre quais codecs a placa de vídeo codifica junto com a captura (não uma depois da outra):
+  // a escolha do codec só é usada quando a tela entra nas conexões. Quase sempre já veio do
+  // prepareScreenShare, quando o seletor abriu.
+  const codecs = detectHardwareCodecs(resolution, fps);
   const ended = () => {
     if (gen !== screenGen || !getV().screen) return;
     // Jogo com outra janela (cliente/partida do League): segue para ela em vez de encerrar.
@@ -1828,16 +1843,19 @@ async function openScreen(source: { id: string; audio: boolean } | undefined, ge
   let stop: ((keepCapture?: boolean) => void) | null = null;
   let pausedSince: (() => number | null) | null = null;
   let size: { width: number; height: number } | null = null;
+  let scaledAtSource: (() => boolean) | null = null;
   if (source && hasNativeScreen()) {
     const native = await startNativeScreen(source.id, {
       fps,
       audio: source.audio,
+      width: RESOLUTIONS[resolution].width,
       height: RESOLUTIONS[resolution].height,
       onEnded: ended,
     });
     stream = native.stream;
     stop = native.stop;
     pausedSince = native.pausedSince;
+    scaledAtSource = native.scaledAtSource ?? null;
     size = { width: native.width, height: native.height };
   } else {
     const r = RESOLUTIONS[resolution];
@@ -1858,11 +1876,12 @@ async function openScreen(source: { id: string; audio: boolean } | undefined, ge
       windowAudio: 'system',
     } as DisplayMediaStreamOptions);
   }
+  await codecs;
   const video = stream.getVideoTracks()[0];
   // 60fps = jogo/vídeo (prioriza fluidez); 30fps = texto/código (prioriza nitidez).
   if (video) video.contentHint = fps >= 60 ? 'motion' : 'detail';
   video?.addEventListener('ended', ended);
-  return { stream, stop, size, pausedSince };
+  return { stream, stop, size, pausedSince, scaledAtSource };
 }
 
 /**
@@ -1895,15 +1914,23 @@ export async function toggleScreen(source?: { id: string; audio: boolean }): Pro
     nativeStop = opened.stop;
     nativePaused = opened.pausedSince;
     screenSize = opened.size;
+    screenScaledAtSource = opened.scaledAtSource;
     currentSource = source ?? null;
     currentFps = getV().screenQuality.fps;
-    // Chamada com 3+ pessoas: a tela vai pelo servidor de mídia (se ele estiver no ar).
+    // A transmissão começa na hora para quem transmite: a prévia, o som e a miniatura não esperam
+    // o caminho até quem assiste ser escolhido.
     const here = getV().channelId as string;
     const { resolution, fps } = getV().screenQuality;
-    // O servidor de mídia lento ou fora do ar não pode segurar o começo da transmissão: passou do
-    // limite, vai pela malha P2P (e larga a publicação se ela terminar depois).
+    watchGame(source);
+    setV({ screen: stream });
+    startThumbs(stream, source?.id);
+    playSfx('streamStarted');
+    // Chamada com 3+ pessoas: a tela vai pelo servidor de mídia se eu já estiver na sala dele (o
+    // seletor de tela entra nela ao abrir). Ainda entrando: não espera, vai pela malha P2P.
+    // O servidor de mídia lento não pode segurar o começo: passou do limite, também vai pela P2P
+    // (e larga a publicação se ela terminar depois).
     screenViaSfu = false;
-    if (othersIn(here) >= SFU_MIN_OTHERS) {
+    if (othersIn(here) >= SFU_MIN_OTHERS && sfuConnected(here)) {
       let late = false;
       const publish = sfuPublishScreen(here, stream, {
         maxBitrate: capKbps(resolution, fps) * 1000,
@@ -1911,6 +1938,7 @@ export async function toggleScreen(source?: { id: string; audio: boolean }): Pro
         codec: sfuCodec(resolution, fps),
         fps,
         scaleDown: downscale(resolution),
+        layers: sfuLayers(resolution, fps),
       }).then((ok) => {
         if (ok && late) void sfuUnpublishScreen();
         return ok;
@@ -1925,20 +1953,19 @@ export async function toggleScreen(source?: { id: string; audio: boolean }): Pro
         ),
       ]);
     }
-    // Parou ou saiu da chamada enquanto entrava no servidor de mídia.
-    if (gen !== screenGen || getV().channelId !== here) {
+    // Parou ou saiu da chamada enquanto publicava no servidor de mídia.
+    if (gen !== screenGen || getV().channelId !== here || getV().screen !== stream) {
       if (screenViaSfu) void sfuUnpublishScreen();
       screenViaSfu = false;
-      opened.stop?.();
-      stopStream(stream);
+      if (getV().screen === stream) stopScreen();
+      else {
+        opened.stop?.();
+        stopStream(stream);
+      }
       return null;
     }
-    watchGame(source);
-    setV({ screen: stream });
     if (!screenViaSfu) addStreamToPeers(stream);
-    startThumbs(stream, source?.id);
     socket?.emit('voice:state', { screenStreamId: screenAnnounceId(stream) });
-    playSfx('streamStarted');
     return null;
   } catch (err) {
     if ((err as Error).name === 'NotAllowedError') return null;
@@ -1962,6 +1989,8 @@ function retuneScreen() {
   const video = screen.getVideoTracks()[0];
   const { resolution, fps } = getV().screenQuality;
   if (video) video.contentHint = fps >= 60 ? 'motion' : 'detail';
+  // Captura do Windows: a placa de vídeo passa a reduzir até a resolução nova, sem reabrir.
+  if (screenScaledAtSource) void setNativeScreenSize(RESOLUTIONS[resolution].width, RESOLUTIONS[resolution].height);
   if (screenViaSfu) void sfuRetuneScreen(capKbps(resolution, fps) * 1000, encoderFps(fps), downscale(resolution));
   for (const [id, { pc }] of peers) {
     if (!watchers.has(id)) continue;
@@ -2115,6 +2144,7 @@ function applySwitch(screen: MediaStream, opened: Awaited<ReturnType<typeof open
   for (const t of oldTracks) screen.removeTrack(t);
   for (const t of opened.stream.getTracks()) screen.addTrack(t);
   screenSize = opened.size;
+  screenScaledAtSource = opened.scaledAtSource;
   const { resolution, fps } = getV().screenQuality;
   for (const [id, { pc }] of peers) {
     if (!watchers.has(id)) continue;
@@ -2230,6 +2260,7 @@ function stopScreen() {
   nativePaused = null;
   stopFollow();
   screenSize = null;
+  screenScaledAtSource = null;
   currentSource = null;
   currentFps = null;
   screenSqueeze = 1;
@@ -2805,6 +2836,7 @@ async function statsTick() {
 /** Minha tela: lê o envio para cada pessoa que assiste e aperta/solta o teto comum. */
 async function sendTick() {
   const video = getV().screen?.getVideoTracks()[0];
+  if (video && screenViaSfu) return sendTickSfu();
   if (!video || !watchers.size) {
     if (screenSqueeze !== 1) screenSqueeze = 1;
     calmTicks = 0;
@@ -2871,6 +2903,44 @@ async function sendTick() {
   }
 }
 
+/**
+ * Minha tela pelo servidor de mídia: um envio só (para o servidor), que aparece no painel como
+ * "Servidor de mídia". Quem assiste recebe o resumo pela conexão comigo, igual na malha P2P.
+ */
+async function sendTickSfu() {
+  const src = sfuSendStats();
+  const st = src ? await readSend(src.stats, src.trackId, 'sfu').catch(() => null) : null;
+  if (!st) {
+    if (Object.keys(useScreenStats.getState().send).length) useScreenStats.setState({ send: {} });
+    return;
+  }
+  const { resolution, fps } = getV().screenQuality;
+  const full = { ...st, capKbps: capKbps(resolution, fps) };
+  useScreenStats.setState({ send: { [SFU_STATS_KEY]: full } });
+  const capture = currentSource && hasNativeScreen() ? 'nativa' : 'navegador';
+  for (const id of watchers) {
+    sendSignal(id, {
+      type: 'senderStats',
+      stats: {
+        srcFps: full.diag.srcFps,
+        fps: full.fps,
+        width: full.width,
+        height: full.height,
+        kbps: full.kbps,
+        capKbps: full.capKbps,
+        bweKbps: full.diag.bweKbps,
+        encoder: full.encoder.slice(0, 80),
+        hw: full.hw,
+        limit: full.limit,
+        encodeMs: full.diag.encodeMs,
+        qp: full.diag.qp,
+        capture,
+        placa: [...hwCodecs],
+      },
+    });
+  }
+}
+
 /** Telas que eu assisto: lê a chegada e ajusta o buffer pela distância de quem transmite. */
 async function recvTick() {
   const { states, streams, watching } = getV();
@@ -2880,11 +2950,14 @@ async function recvTick() {
       if (!watching[userId]) return;
       const sid = states[userId]?.screenStreamId;
       const track = sid ? streams[sid]?.getVideoTracks()[0] : undefined;
+      if (!track) return;
+      // Pelo servidor de mídia: lê a trilha que chega de lá (a conexão comigo só leva a voz).
+      const viaSfu = isSfuStream(sid) ? sfuRecvStats(userId) : null;
       const pc = peers.get(userId)?.pc;
-      if (!track || !pc || pc.connectionState === 'closed') return;
-      const st = await readRecv(pc, track.id, userId).catch(() => null);
+      if (!viaSfu && (!pc || pc.connectionState === 'closed')) return;
+      const st = await readRecv(viaSfu ? viaSfu.stats : pc!, viaSfu ? viaSfu.trackId : track.id, userId).catch(() => null);
       if (!st) return;
-      const receiver = pc.getReceivers().find((r) => r.track === track);
+      const receiver = viaSfu ? viaSfu.receiver : pc!.getReceivers().find((r) => r.track === track);
       let bufferMs = receiver ? (screenBuffers.get(receiver) ?? SCREEN_BUFFER_MS) : SCREEN_BUFFER_MS;
       if (receiver) {
         const want = screenBufferFor(st.rttMs, st.lossPct);
@@ -2969,7 +3042,7 @@ function capKbps(resolution: Resolution, fps: Fps) {
 
 /** Captura do Rust vem no tamanho real da fonte: reduz no envio até a resolução escolhida. */
 function downscale(resolution: Resolution) {
-  if (!screenSize) return 1;
+  if (!screenSize || screenScaledAtSource?.()) return 1;
   const r = RESOLUTIONS[resolution];
   return Math.max(1, screenSize.width / r.width, screenSize.height / r.height);
 }
@@ -3030,6 +3103,20 @@ function preferHardwareCodec(transceiver: RTCRtpTransceiver, resolution: Resolut
   } catch {
     // navegador não deixou escolher: fica com o padrão
   }
+}
+
+/**
+ * Versões menores da tela pelo servidor de mídia (da menor para a maior), para quem assiste com
+ * internet fraca: 360p sempre e, com placa de vídeo, também 720p. Codificar pelo processador gasta
+ * mais a cada versão, então aí fica só a pequena (que custa pouco) para não pesar no jogo.
+ */
+function sfuLayers(resolution: Resolution, fps: Fps): SfuLayer[] {
+  const top = RESOLUTIONS[resolution].height;
+  const hw = hwCodecs.has(`video/${sfuCodec(resolution, fps)}`);
+  const layers: SfuLayer[] = [];
+  if (top > 360) layers.push({ width: 640, height: 360, kbps: 700, fps: Math.min(fps, 30) });
+  if (hw && top > 720) layers.push({ width: 1280, height: 720, kbps: fps >= 60 ? 4000 : 2500, fps });
+  return layers;
 }
 
 /** Codec da tela pelo servidor de mídia: o da placa de vídeo, senão o mesmo padrão da malha P2P. */

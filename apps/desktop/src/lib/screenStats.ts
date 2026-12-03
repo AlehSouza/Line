@@ -142,10 +142,16 @@ function differ(key: string, cur: Record<string, unknown>) {
   return (field: string) => (prev ? Math.max(0, num(cur[field]) - num(prev[field])) : 0);
 }
 
-async function read(pc: RTCPeerConnection): Promise<Report> {
+/** Conexão P2P ou trilha do servidor de mídia: as duas entregam o mesmo relatório do WebRTC. */
+type StatsSource = { getStats(): Promise<RTCStatsReport | Map<string, unknown>> };
+
+async function read(pc: StatsSource): Promise<Report> {
   const out: Report = new Map();
   const r = await pc.getStats();
-  r.forEach((s: Record<string, unknown>) => out.set(s.id as string, s));
+  r.forEach((s) => {
+    const o = s as Record<string, unknown>;
+    out.set(o.id as string, o);
+  });
   return out;
 }
 
@@ -190,13 +196,16 @@ function delta(key: string, t: number, bytes: number, packets: number, lost: num
 }
 
 /** Envio da minha tela numa conexão (a trilha de vídeo da tela). */
-export async function readSend(pc: RTCPeerConnection, trackId: string, key: string): Promise<Omit<SendStat, 'capKbps'> | null> {
+export async function readSend(pc: StatsSource, trackId: string, key: string): Promise<Omit<SendStat, 'capKbps'> | null> {
   const report = await read(pc);
   let source: string | undefined;
   for (const s of report.values()) if (s.type === 'media-source' && s.kind === 'video' && s.trackIdentifier === trackId) source = s.id as string;
   if (!source) return null;
   let out: Record<string, unknown> | undefined;
-  for (const s of report.values()) if (s.type === 'outbound-rtp' && s.mediaSourceId === source) out = s;
+  // Com várias versões da tela (servidor de mídia), mostra a maior: é a qualidade escolhida.
+  for (const s of report.values()) {
+    if (s.type === 'outbound-rtp' && s.mediaSourceId === source && (!out || num(s.frameWidth) > num(out.frameWidth))) out = s;
+  }
   if (!out) return null;
   let remote: Record<string, unknown> | undefined;
   for (const s of report.values()) if (s.type === 'remote-inbound-rtp' && s.localId === out.id) remote = s;
@@ -240,7 +249,7 @@ export async function readSend(pc: RTCPeerConnection, trackId: string, key: stri
 }
 
 /** Tela que eu recebo numa conexão. */
-export async function readRecv(pc: RTCPeerConnection, trackId: string, key: string): Promise<Omit<RecvStat, 'bufferMs'> | null> {
+export async function readRecv(pc: StatsSource, trackId: string, key: string): Promise<Omit<RecvStat, 'bufferMs'> | null> {
   const report = await read(pc);
   let inb: Record<string, unknown> | undefined;
   for (const s of report.values()) if (s.type === 'inbound-rtp' && s.kind === 'video' && s.trackIdentifier === trackId) inb = s;
