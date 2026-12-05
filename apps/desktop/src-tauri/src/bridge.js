@@ -84,6 +84,17 @@
         return internals ? internals.invoke('gpu_set', { enabled, restart: !!restart }) : Promise.reject(new Error('indisponível'));
       },
     },
+    /** Manter o volume dos outros apps na chamada. get() devolve null fora do Windows. */
+    volumeKeep: {
+      get: () => {
+        const internals = window.__TAURI_INTERNALS__;
+        return internals ? internals.invoke('volume_keep_get') : Promise.resolve(null);
+      },
+      set: (enabled) => {
+        const internals = window.__TAURI_INTERNALS__;
+        return internals ? internals.invoke('volume_keep_set', { enabled }) : Promise.reject(new Error('indisponível'));
+      },
+    },
     window: {
       minimize: () => void invoke('window_minimize'),
       toggleMaximize: () => invoke('window_toggle_maximize'),

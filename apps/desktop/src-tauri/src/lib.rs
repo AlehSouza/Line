@@ -437,6 +437,54 @@ fn gpu_set(app: tauri::AppHandle, enabled: bool, restart: bool) -> Result<(), St
     Ok(())
 }
 
+fn volume_prefs_path(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    app.path().app_config_dir().ok().map(|d| d.join("volume.json"))
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VolumePrefs {
+    #[serde(default = "yes")]
+    keep_others: bool,
+}
+
+/// "Manter o volume dos outros apps" (ligada por padrão): na chamada, o Windows não abaixa o som
+/// dos jogos e dos outros programas (ver ducking.rs).
+fn volume_keep(app: &tauri::AppHandle) -> bool {
+    volume_prefs_path(app)
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice::<VolumePrefs>(&b).ok())
+        .map_or(true, |p| p.keep_others)
+}
+
+/// Estado da opção. Nada (null) fora do Windows, onde ela não existe.
+#[tauri::command]
+fn volume_keep_get(app: tauri::AppHandle) -> Option<bool> {
+    if cfg!(windows) {
+        Some(volume_keep(&app))
+    } else {
+        None
+    }
+}
+
+/// Grava a escolha e já aplica (vale na hora, sem reabrir).
+#[tauri::command]
+fn volume_keep_set(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    let path = volume_prefs_path(&app).ok_or("Não deu para salvar a preferência.")?;
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    std::fs::write(path, serde_json::to_vec(&VolumePrefs { keep_others: enabled }).unwrap_or_default())
+        .map_err(|e| format!("Não deu para salvar a preferência: {e}"))?;
+    #[cfg(windows)]
+    if enabled {
+        ducking::keep_volume_on();
+    } else {
+        ducking::restore();
+    }
+    Ok(())
+}
+
 fn create_splash(app: &tauri::AppHandle) -> tauri::Result<WebviewWindow> {
     WebviewWindowBuilder::new(app, SPLASH, WebviewUrl::App("splash.html".into()))
         .title("Line")
@@ -1150,6 +1198,8 @@ pub fn run() {
             startup_set,
             gpu_get,
             gpu_set,
+            volume_keep_get,
+            volume_keep_set,
             #[cfg(target_os = "linux")]
             rtc::rtc_attach,
             #[cfg(target_os = "linux")]
@@ -1196,7 +1246,7 @@ pub fn run() {
             toast::register(include_bytes!("../icons/128x128@2x.png"));
             // A chamada não abaixa o som dos outros apps e aparece como "Line" no mixer de volume do Windows.
             #[cfg(windows)]
-            ducking::start();
+            ducking::start(volume_keep(app.handle()));
             #[cfg(target_os = "linux")]
             app.manage(rtc::Rtc::new());
             let handle = app.handle().clone();
@@ -1231,7 +1281,15 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("erro ao iniciar o Line");
 
-    app.run(|_, _| {});
+    app.run(|_, event| {
+        // Devolve a opção de som do Windows que o Line trocou ao abrir (ver ducking.rs).
+        #[cfg(windows)]
+        if let tauri::RunEvent::Exit = event {
+            ducking::restore();
+        }
+        #[cfg(not(windows))]
+        let _ = event;
+    });
 }
 
 /// No Linux o WebKitGTK vem com captura de mídia desligada: sem isso não há microfone, câmera nem

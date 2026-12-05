@@ -35,7 +35,7 @@ const NAV: { id: Section; label: string; icon: ReactNode; keywords: string }[] =
   { id: 'appearance', label: 'Aparência', icon: <Icons.Palette size={18} />, keywords: 'aparência tema cores claro escuro carmesim pink rosa daltônico' },
   { id: 'voice', label: 'Voz e vídeo', icon: <Icons.Mic size={18} />, keywords: 'voz vídeo microfone áudio saída ruído' },
   { id: 'notifications', label: 'Notificações', icon: <Icons.Bell size={18} />, keywords: 'notificações som sons silenciar menções badge área de trabalho não perturbe ocupado' },
-  { id: 'app', label: 'Aplicativo', icon: <Icons.Monitor size={18} />, keywords: 'aplicativo iniciar inicialização computador ligar sistema abrir junto minimizado bandeja windows aceleração hardware gpu desempenho placa de vídeo otimização do cliente leve lag travando animações' },
+  { id: 'app', label: 'Aplicativo', icon: <Icons.Monitor size={18} />, keywords: 'aplicativo iniciar inicialização computador ligar sistema abrir junto minimizado bandeja windows aceleração hardware gpu desempenho placa de vídeo otimização do cliente leve lag travando animações volume som jogo abaixar chamada atenuar' },
   { id: 'blocked', label: 'Bloqueados', icon: <Icons.Ban size={18} />, keywords: 'bloqueados bloquear desbloquear usuários privacidade' },
   { id: 'games', label: 'Jogos registrados', icon: <Icons.Gamepad size={18} />, keywords: 'jogos apps registrados jogo atual adicionados atividade' },
   { id: 'activity', label: 'Privacidade nas atividades', icon: <Icons.Users size={18} />, keywords: 'jogos apps atividade privacidade compartilhar servidores' },
@@ -275,6 +275,7 @@ function Performance() {
       <h2 className="text-xl font-bold">Desempenho</h2>
       <ClientOptimization />
       <HardwareAccel />
+      <KeepOthersVolume />
     </div>
   );
 }
@@ -316,6 +317,47 @@ function ClientOptimization() {
           </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+/** Manter o volume dos outros apps: na chamada, o Windows não abaixa o som dos jogos. Vale na hora. */
+function KeepOthersVolume() {
+  const [on, setOn] = useState<boolean | null | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const keep = window.line?.volumeKeep;
+    if (!keep) return setOn(null);
+    keep.get().then(setOn, () => setOn(null));
+  }, []);
+
+  if (on === undefined || on === null) return null;
+
+  const save = async (v: boolean) => {
+    const prev = on;
+    setOn(v);
+    setBusy(true);
+    try {
+      await window.line?.volumeKeep?.set(v);
+    } catch (e) {
+      setOn(prev);
+      showError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex items-start gap-6">
+      <div className="flex-1">
+        <p className="font-medium">Manter o volume dos outros apps</p>
+        <p className="text-sm text-muted">
+          Durante as chamadas, o som dos seus jogos, músicas e vídeos continua no volume que você escolheu. Desligado, o computador pode
+          abaixar esses sons enquanto você está numa chamada.
+        </p>
+      </div>
+      <Toggle on={on} disabled={busy} label="Manter o volume dos outros apps" onChange={(v) => void save(v)} />
     </div>
   );
 }

@@ -63,6 +63,13 @@ export const PATCH_NOTES: PatchNote[] = [
         text: 'Ao escolher a imagem de fundo do seu cartão na chamada, você pode arrastar e dar zoom, igual à capa do perfil, e as imagens animadas continuam animadas. Sua foto fica no centro para você ver exatamente como os outros vão te ver.',
       },
     ],
+    fixes: [
+      {
+        icon: 'volume',
+        title: 'O som do seu jogo fica como está',
+        text: 'Entrar numa partida com a chamada aberta não abaixa mais o volume do jogo nem dos outros programas. Você ouve o jogo e os amigos no volume que escolheu, e pode mudar isso em Configurações, Aplicativo, "Manter o volume dos outros apps".',
+      },
+    ],
   },
   {
     id: '2026-12-02',

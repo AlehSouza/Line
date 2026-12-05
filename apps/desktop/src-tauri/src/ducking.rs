@@ -11,6 +11,12 @@
 //!
 //! Na mesma passada a sessão ganha o nome "Line" e o ícone do Line.exe; sem isso o mixer de volume
 //! do Windows mostra "Microsoft Edge WebView2" (a descrição do executável do processo filho).
+//!
+//! A marcação feita de fora do processo de áudio nem sempre chega antes do Windows decidir atenuar
+//! (e jogos que abrem o som no meio da chamada continuavam abaixando). Por isso, enquanto o Line está
+//! aberto, a opção do Windows Som → Comunicações fica em "Não fazer nada" (UserDuckingPreference = 3).
+//! O valor que a pessoa tinha é guardado em HKCU\Software\Line e volta quando o Line fecha
+//! ou quando a pessoa desliga "Manter o volume dos outros apps" em Configurações → Aplicativo.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
@@ -116,8 +122,96 @@ impl IAudioSessionNotification_Impl for Created_Impl {
     }
 }
 
+const AUDIO_KEY: &str = "Software\\Microsoft\\Multimedia\\Audio";
+const PREF: &str = "UserDuckingPreference";
+const BACKUP_KEY: &str = "Software\\Line";
+const BACKUP: &str = "UserDuckingPreferenceAntes";
+/// Guardado no backup quando a pessoa nunca mexeu na opção (o valor não existia).
+const ABSENT: u32 = u32::MAX;
+/// "Não fazer nada" na aba Comunicações do Som do Windows.
+const DO_NOTHING: u32 = 3;
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn read_dword(key: &str, name: &str) -> Option<u32> {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let (k, n) = (wide(key), wide(name));
+    let mut v = 0u32;
+    let mut len = 4u32;
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(k.as_ptr()),
+            PCWSTR(n.as_ptr()),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut v as *mut u32 as *mut _),
+            Some(&mut len),
+        )
+    };
+    r.is_ok().then_some(v)
+}
+
+fn write_dword(key: &str, name: &str, v: u32) {
+    use windows::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_DWORD};
+    let (k, n) = (wide(key), wide(name));
+    unsafe {
+        let _ = RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(k.as_ptr()),
+            PCWSTR(n.as_ptr()),
+            REG_DWORD.0,
+            Some(&v as *const u32 as *const _),
+            4,
+        );
+    }
+}
+
+fn delete_value(key: &str, name: &str) {
+    use windows::Win32::System::Registry::{RegDeleteKeyValueW, HKEY_CURRENT_USER};
+    let (k, n) = (wide(key), wide(name));
+    unsafe {
+        let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr()));
+    }
+}
+
+/// Põe a opção do Windows em "Não fazer nada", guardando antes o que a pessoa tinha.
+/// Se já existe backup (o Line fechou sem restaurar), mantém o backup antigo.
+pub fn keep_volume_on() {
+    let current = read_dword(AUDIO_KEY, PREF);
+    if current == Some(DO_NOTHING) && read_dword(BACKUP_KEY, BACKUP).is_none() {
+        return; // a pessoa já escolheu "Não fazer nada": nada a guardar nem a restaurar.
+    }
+    if read_dword(BACKUP_KEY, BACKUP).is_none() {
+        write_dword(BACKUP_KEY, BACKUP, current.unwrap_or(ABSENT));
+    }
+    write_dword(AUDIO_KEY, PREF, DO_NOTHING);
+}
+
+/// Ao fechar o Line: devolve a opção do Windows ao que a pessoa tinha.
+pub fn restore() {
+    let Some(before) = read_dword(BACKUP_KEY, BACKUP) else { return };
+    // Só restaura se ninguém mexeu na opção enquanto o Line estava aberto.
+    if read_dword(AUDIO_KEY, PREF) == Some(DO_NOTHING) {
+        if before == ABSENT {
+            delete_value(AUDIO_KEY, PREF);
+        } else {
+            write_dword(AUDIO_KEY, PREF, before);
+        }
+    }
+    delete_value(BACKUP_KEY, BACKUP);
+}
+
 /// Liga a vigia numa thread própria (fica viva enquanto o Line estiver aberto).
-pub fn start() {
+/// `keep`: escolha da pessoa em Configurações → Aplicativo (ligada por padrão).
+pub fn start(keep: bool) {
+    if keep {
+        keep_volume_on();
+    } else {
+        restore();
+    }
     std::thread::spawn(|| unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let Ok(devices) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else {

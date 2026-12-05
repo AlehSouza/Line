@@ -781,6 +781,11 @@ declare global {
         get: () => Promise<boolean | null>;
         set: (enabled: boolean, restart?: boolean) => Promise<void>;
       };
+      /** Manter o volume dos outros apps durante a chamada. get() devolve null fora do Windows. Vale na hora. */
+      volumeKeep?: {
+        get: () => Promise<boolean | null>;
+        set: (enabled: boolean) => Promise<void>;
+      };
       /** Seletor de tela do Line (captura em Rust). No Linux só no X11; no Wayland vale o do sistema. */
       nativeScreen?: boolean;
     };
