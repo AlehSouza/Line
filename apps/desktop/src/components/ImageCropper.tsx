@@ -17,7 +17,7 @@ const FRAMES = {
   callBg: { w: 480, h: 270, outW: 1280, outH: 720, radius: 12 },
 };
 export type CropKind = keyof typeof FRAMES;
-/** Enquadramento: deslocamento em fração do quadro (x, y) e zoom (1 a 3). */
+/** Enquadramento: ponto da imagem que fica no centro, de 0 a 1 (x, y; 0,5 = meio), e zoom (1 a 3). */
 export type CropFrame = { x: number; y: number; zoom: number };
 
 /** "Editar mídia": arrasta para enquadrar e usa o zoom; devolve a imagem já recortada. */
@@ -45,7 +45,7 @@ export function ImageCropper({
   const [url, setUrl] = useState<string | null>(null);
   const [img, setImg] = useState<HTMLImageElement | null>(null);
   const [zoom, setZoom] = useState(initial?.zoom ?? 1);
-  const [off, setOff] = useState(initial ? { x: initial.x * frame.w, y: initial.y * frame.h } : { x: 0, y: 0 });
+  const [off, setOff] = useState({ x: 0, y: 0 });
   const drag = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
 
   // Cria o link da imagem dentro do efeito: no modo dev o React monta duas vezes e
@@ -95,7 +95,11 @@ export function ImageCropper({
 
   async function apply() {
     if (!img) return;
-    if (onFrame) return onFrame({ x: off.x / frame.w, y: off.y / frame.h, zoom });
+    if (onFrame) {
+      // Posição relativa (0 a 1) dentro da sobra da imagem: em qualquer formato de quadro nunca sobra borda vazia.
+      const pos = (o: number, size: number, box: number) => (size - box > 0.5 ? Math.min(1, Math.max(0, 0.5 - o / (size - box))) : 0.5);
+      return onFrame({ x: pos(off.x, dw, frame.w), y: pos(off.y, dh, frame.h), zoom });
+    }
     const canvas = document.createElement('canvas');
     canvas.width = frame.outW;
     canvas.height = frame.outH;
@@ -140,7 +144,15 @@ export function ImageCropper({
               src={url}
               alt=""
               draggable={false}
-              onLoad={(e) => setImg(e.currentTarget)}
+              onLoad={(e) => {
+                const el = e.currentTarget;
+                setImg(el);
+                // Reabre no enquadramento salvo.
+                if (initial) {
+                  const s = Math.max(frame.w / el.naturalWidth, frame.h / el.naturalHeight) * zoom;
+                  setOff({ x: (0.5 - initial.x) * (el.naturalWidth * s - frame.w), y: (0.5 - initial.y) * (el.naturalHeight * s - frame.h) });
+                }
+              }}
               className="pointer-events-none absolute top-1/2 left-1/2 max-w-none"
               style={{ width: dw || undefined, height: dh || undefined, transform: `translate(calc(-50% + ${off.x}px), calc(-50% + ${off.y}px))`, opacity: img ? 1 : 0 }}
             />

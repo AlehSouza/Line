@@ -33,17 +33,20 @@ export function useCallLook(userId: string | undefined): CallLook | null {
   return look ?? null;
 }
 
-/** O enquadramento do fundo vai junto do endereço da imagem (#c=x,y,zoom). */
+/** O enquadramento do fundo vai junto do endereço da imagem (#p=x,y,zoom). */
 export function splitCallImage(image: string): { src: string; frame: CropFrame | null } {
   const [src, hash] = image.split('#');
-  const m = /^c=(-?[\d.]+),(-?[\d.]+),([\d.]+)$/.exec(hash ?? '');
+  const m = /^([cp])=(-?[\d.]+),(-?[\d.]+),([\d.]+)$/.exec(hash ?? '');
   if (!m) return { src: src!, frame: null };
   const n = (v: string, lo: number, hi: number) => Math.min(hi, Math.max(lo, Number(v) || 0));
-  return { src: src!, frame: { x: n(m[1]!, -1, 1), y: n(m[2]!, -1, 1), zoom: n(m[3]!, 1, 3) } };
+  const zoom = n(m[4]!, 1, 3);
+  // Formato antigo (c=) não guardava a posição de um jeito seguro: fica no meio.
+  if (m[1] === 'c') return { src: src!, frame: { x: 0.5, y: 0.5, zoom } };
+  return { src: src!, frame: { x: n(m[2]!, 0, 1), y: n(m[3]!, 0, 1), zoom } };
 }
 function joinCallImage(src: string, f: CropFrame): string {
   const r = (v: number) => Math.round(v * 1000) / 1000;
-  return `${src}#c=${r(f.x)},${r(f.y)},${r(f.zoom)}`;
+  return `${src}#p=${r(f.x)},${r(f.y)},${r(f.zoom)}`;
 }
 
 /** Camadas do visual por trás da foto no quadro da chamada (fundo meio transparente e borda). */
@@ -76,7 +79,8 @@ function CallBgImage({ image }: { image: string }) {
         // Imagem que não carrega (arquivo sumiu do servidor) não mostra o ícone de quebrada.
         onError={(e) => (e.currentTarget.style.display = 'none')}
         className="absolute inset-0 h-full w-full object-cover"
-        style={frame ? { transform: `translate(${frame.x * 100}%, ${frame.y * 100}%) scale(${frame.zoom})` } : undefined}
+        // Posição pela sobra da imagem + zoom a partir do mesmo ponto: cobre o quadro inteiro em qualquer formato.
+        style={frame ? { objectPosition: `${frame.x * 100}% ${frame.y * 100}%`, transform: `scale(${frame.zoom})`, transformOrigin: `${frame.x * 100}% ${frame.y * 100}%` } : undefined}
       />
     </span>
   );
