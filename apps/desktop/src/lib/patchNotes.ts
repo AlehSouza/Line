@@ -53,6 +53,18 @@ export type PatchNote = {
 
 export const PATCH_NOTES: PatchNote[] = [
   {
+    id: '2026-12-05',
+    title: 'Seu fundo na chamada do jeito certo',
+    intro: 'Agora dá para enquadrar a imagem do seu cartão na chamada de voz antes de entrar.',
+    highlights: [
+      {
+        icon: 'image',
+        title: 'Ajuste o fundo do cartão',
+        text: 'Ao escolher a imagem de fundo do seu cartão na chamada, você pode arrastar e dar zoom, igual à capa do perfil, e as imagens animadas continuam animadas. Sua foto fica no centro para você ver exatamente como os outros vão te ver.',
+      },
+    ],
+  },
+  {
     id: '2026-12-02',
     title: 'Ache qualquer mensagem pela data',
     intro: 'A busca de mensagens ficou mais esperta para encontrar aquela conversa antiga.',

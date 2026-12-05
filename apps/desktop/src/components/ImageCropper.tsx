@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, type PointerEvent } from 'react';
+import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, Icons } from './ui';
 
@@ -13,8 +13,12 @@ const FRAMES = {
   icon: { w: 300, h: 300, outW: 512, outH: 512, radius: 84 },
   /** Banner do servidor, no topo da lista de canais. */
   serverBanner: { w: 480, h: 270, outW: 960, outH: 540, radius: 12 },
+  /** Fundo do cartão na chamada de voz (quadro 16:9, com a foto fixa no centro). */
+  callBg: { w: 480, h: 270, outW: 1280, outH: 720, radius: 12 },
 };
 export type CropKind = keyof typeof FRAMES;
+/** Enquadramento: deslocamento em fração do quadro (x, y) e zoom (1 a 3). */
+export type CropFrame = { x: number; y: number; zoom: number };
 
 /** "Editar mídia": arrasta para enquadrar e usa o zoom; devolve a imagem já recortada. */
 export function ImageCropper({
@@ -22,17 +26,26 @@ export function ImageCropper({
   kind,
   onApply,
   onCancel,
+  overlay,
+  initial,
+  onFrame,
 }: {
   file: File;
   kind: CropKind;
   onApply: (file: File) => void;
   onCancel: () => void;
+  /** Algo fixo no centro da área de corte (ex.: a foto como aparece no cartão da chamada). */
+  overlay?: ReactNode;
+  /** Enquadramento inicial (mesmo formato de onFrame). */
+  initial?: CropFrame;
+  /** Em vez de recortar, devolve só o enquadramento (mantém GIF animado). */
+  onFrame?: (f: CropFrame) => void;
 }) {
   const frame = FRAMES[kind];
   const [url, setUrl] = useState<string | null>(null);
   const [img, setImg] = useState<HTMLImageElement | null>(null);
-  const [zoom, setZoom] = useState(1);
-  const [off, setOff] = useState({ x: 0, y: 0 });
+  const [zoom, setZoom] = useState(initial?.zoom ?? 1);
+  const [off, setOff] = useState(initial ? { x: initial.x * frame.w, y: initial.y * frame.h } : { x: 0, y: 0 });
   const drag = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
 
   // Cria o link da imagem dentro do efeito: no modo dev o React monta duas vezes e
@@ -82,6 +95,7 @@ export function ImageCropper({
 
   async function apply() {
     if (!img) return;
+    if (onFrame) return onFrame({ x: off.x / frame.w, y: off.y / frame.h, zoom });
     const canvas = document.createElement('canvas');
     canvas.width = frame.outW;
     canvas.height = frame.outH;
@@ -141,6 +155,11 @@ export function ImageCropper({
                 boxShadow: '0 0 0 9999px rgba(10, 8, 20, 0.65)',
               }}
             />
+            {overlay && (
+              <div className="pointer-events-none absolute top-1/2 left-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center">
+                {overlay}
+              </div>
+            )}
           </div>
 
           <div className="mx-auto mt-4 flex max-w-[360px] items-center gap-3 text-muted">

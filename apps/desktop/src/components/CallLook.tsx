@@ -8,6 +8,7 @@ import { StyledName } from '@/lib/nameStyle';
 import { useLine } from '@/lib/store';
 import { ColorPicker } from './ColorPicker';
 import { showError } from './Dialogs';
+import { ImageCropper, type CropFrame } from './ImageCropper';
 import { Avatar, cx, Icons } from './ui';
 
 /** Opacidade fixa do visual: nunca fica 100% para não brigar com a foto da pessoa. */
@@ -32,24 +33,26 @@ export function useCallLook(userId: string | undefined): CallLook | null {
   return look ?? null;
 }
 
+/** O enquadramento do fundo vai junto do endereço da imagem (#c=x,y,zoom). */
+export function splitCallImage(image: string): { src: string; frame: CropFrame | null } {
+  const [src, hash] = image.split('#');
+  const m = /^c=(-?[\d.]+),(-?[\d.]+),([\d.]+)$/.exec(hash ?? '');
+  if (!m) return { src: src!, frame: null };
+  const n = (v: string, lo: number, hi: number) => Math.min(hi, Math.max(lo, Number(v) || 0));
+  return { src: src!, frame: { x: n(m[1]!, -1, 1), y: n(m[2]!, -1, 1), zoom: n(m[3]!, 1, 3) } };
+}
+function joinCallImage(src: string, f: CropFrame): string {
+  const r = (v: number) => Math.round(v * 1000) / 1000;
+  return `${src}#c=${r(f.x)},${r(f.y)},${r(f.zoom)}`;
+}
+
 /** Camadas do visual por trás da foto no quadro da chamada (fundo meio transparente e borda). */
 export function CallLookLayers({ look }: { look: CallLook | null }) {
   if (!look) return null;
   return (
     <>
       {look.bg === 'color' && look.color && <span className="pointer-events-none absolute inset-0" style={{ background: look.color, opacity: LAYER_OPACITY }} />}
-      {look.bg === 'image' && look.image && (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src={fileUrl(look.image)}
-          alt=""
-          draggable={false}
-          // Imagem que não carrega (arquivo sumiu do servidor) não mostra o ícone de quebrada.
-          onError={(e) => (e.currentTarget.style.display = 'none')}
-          className="pointer-events-none absolute inset-0 h-full w-full object-cover"
-          style={{ opacity: LAYER_OPACITY }}
-        />
-      )}
+      {look.bg === 'image' && look.image && <CallBgImage image={look.image} />}
       {look.border && (
         <span
           className="pointer-events-none absolute inset-0 rounded-xl"
@@ -57,6 +60,25 @@ export function CallLookLayers({ look }: { look: CallLook | null }) {
         />
       )}
     </>
+  );
+}
+
+/** Imagem de fundo com o enquadramento escolhido (posição e zoom), em qualquer tamanho de quadro. */
+function CallBgImage({ image }: { image: string }) {
+  const { src, frame } = splitCallImage(image);
+  return (
+    <span className="pointer-events-none absolute inset-0 overflow-hidden" style={{ opacity: LAYER_OPACITY }}>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={fileUrl(src)}
+        alt=""
+        draggable={false}
+        // Imagem que não carrega (arquivo sumiu do servidor) não mostra o ícone de quebrada.
+        onError={(e) => (e.currentTarget.style.display = 'none')}
+        className="absolute inset-0 h-full w-full object-cover"
+        style={frame ? { transform: `translate(${frame.x * 100}%, ${frame.y * 100}%) scale(${frame.zoom})` } : undefined}
+      />
+    </span>
   );
 }
 
@@ -75,6 +97,8 @@ export function CallLookEditor() {
   const saved = useCallLook(me?.id);
   const [look, setLook] = useState<CallLook>({});
   const [uploading, setUploading] = useState(false);
+  /** Imagem aberta no editor (mover e zoom) antes de enviar. */
+  const [cropping, setCropping] = useState<{ file: File; src?: string; frame?: CropFrame } | null>(null);
   const file = useRef<HTMLInputElement>(null);
   const timer = useRef<number | undefined>(undefined);
   const loaded = useRef(false);
@@ -100,13 +124,31 @@ export function CallLookEditor() {
     }, 500);
   }
 
-  async function upload(f: File) {
+  /** Escolheu uma imagem: abre o editor (GIF vai direto, para não perder a animação). */
+  function pick(f: File) {
     if (!f.type.startsWith('image/') || f.type === 'image/svg+xml') return showError(new Error('Escolha uma imagem (PNG, JPG, GIF ou WebP).'));
     if (f.size > 8 * 1024 * 1024) return showError(new Error('A imagem precisa ter até 8 MB.'));
+    setCropping({ file: f });
+  }
+
+  /** Reabre o editor com a imagem atual do fundo. */
+  async function adjust() {
+    if (!look.image) return;
+    try {
+      const { src, frame } = splitCallImage(look.image);
+      const blob = await (await fetch(fileUrl(src))).blob();
+      setCropping({ file: new File([blob], 'fundo', { type: blob.type || 'image/webp' }), src, frame: frame ?? undefined });
+    } catch (e) {
+      showError(e);
+    }
+  }
+
+  /** Envia a imagem original (só se for nova) e guarda o enquadramento junto. */
+  async function apply(c: { file: File; src?: string }, frame: CropFrame) {
     setUploading(true);
     try {
-      const a = await api.uploadAttachment(f, f.name || 'imagem');
-      change({ ...look, bg: 'image', image: a.url });
+      const src = c.src ?? (await api.uploadAttachment(c.file, c.file.name || 'imagem')).url;
+      change({ ...look, bg: 'image', image: joinCallImage(src, frame) });
     } catch (e) {
       showError(e);
     } finally {
@@ -164,9 +206,16 @@ export function CallLookEditor() {
           </div>
         )}
         {bg === 'image' && (
-          <button type="button" disabled={uploading} onClick={() => file.current?.click()} className="mt-3 flex items-center gap-1.5 text-xs text-soft hover:text-fg hover:underline disabled:opacity-50">
-            <Icons.Camera size={14} /> {uploading ? 'Enviando…' : 'Trocar imagem'}
-          </button>
+          <div className="mt-3 flex items-center gap-4">
+            <button type="button" disabled={uploading} onClick={() => file.current?.click()} className="flex items-center gap-1.5 text-xs text-soft hover:text-fg hover:underline disabled:opacity-50">
+              <Icons.Camera size={14} /> {uploading ? 'Enviando…' : 'Trocar imagem'}
+            </button>
+            {look.image && (
+              <button type="button" disabled={uploading} onClick={() => void adjust()} className="flex items-center gap-1.5 text-xs text-soft hover:text-fg hover:underline disabled:opacity-50">
+                <Icons.ZoomIn size={14} /> Ajustar imagem
+              </button>
+            )}
+          </div>
         )}
         <input
           ref={file}
@@ -176,9 +225,29 @@ export function CallLookEditor() {
           onChange={(e) => {
             const f = e.target.files?.[0];
             e.target.value = '';
-            if (f) void upload(f);
+            if (f) pick(f);
           }}
         />
+        {cropping && (
+          <ImageCropper
+            file={cropping.file}
+            kind="callBg"
+            initial={cropping.frame}
+            onCancel={() => setCropping(null)}
+            onApply={() => {}}
+            onFrame={(f) => {
+              const c = cropping;
+              setCropping(null);
+              void apply(c, f);
+            }}
+            overlay={
+              // Foto fixa no centro, do tamanho que aparece no cartão da chamada (círculo perfeito).
+              <span className="flex shrink-0 items-center justify-center rounded-full" style={{ width: 86, height: 86, minWidth: 86, minHeight: 86, aspectRatio: '1', ...(look.ring ? { boxShadow: `0 0 0 3px ${look.ring}` } : {}) }}>
+                <Avatar name={me.displayName} color={me.avatarColor} src={me.avatarUrl} size={86} />
+              </span>
+            }
+          />
+        )}
       </div>
 
       <div>
