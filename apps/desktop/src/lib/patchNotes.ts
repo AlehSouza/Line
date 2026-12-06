@@ -62,6 +62,11 @@ export const PATCH_NOTES: PatchNote[] = [
         title: 'Ajuste o papel de parede do canal',
         text: 'Ao escolher a imagem do canal de voz, você pode arrastar e dar zoom, igual à capa do perfil, e as imagens animadas continuam animadas. Use "Ajustar imagem" a qualquer momento para reenquadrar.',
       },
+      {
+        icon: 'refresh',
+        title: 'Gire suas imagens',
+        text: 'Foto do perfil, capa, fundo do cartão na chamada e papel de parede do canal de voz agora podem ser girados no editor, com os botões ao lado do zoom. A foto que saiu de lado fica em pé num clique.',
+      },
     ],
   },
   {

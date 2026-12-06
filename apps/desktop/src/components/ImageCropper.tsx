@@ -19,10 +19,10 @@ const FRAMES = {
   voiceBg: { w: 480, h: 270, outW: 1920, outH: 1080, radius: 12 },
 };
 export type CropKind = keyof typeof FRAMES;
-/** Enquadramento: ponto da imagem que fica no centro, de 0 a 1 (x, y; 0,5 = meio), e zoom (1 a 3). */
-export type CropFrame = { x: number; y: number; zoom: number };
+/** Enquadramento: posição dentro da sobra da imagem, de 0 a 1 (x, y; 0,5 = meio), zoom (1 a 3) e giro (0, 90, 180 ou 270 graus, sentido horário). */
+export type CropFrame = { x: number; y: number; zoom: number; rot?: number };
 
-/** "Editar mídia": arrasta para enquadrar e usa o zoom; devolve a imagem já recortada. */
+/** "Editar mídia": arrasta para enquadrar, usa o zoom e gira; devolve a imagem já recortada. */
 export function ImageCropper({
   file,
   kind,
@@ -48,6 +48,7 @@ export function ImageCropper({
   const [img, setImg] = useState<HTMLImageElement | null>(null);
   const [zoom, setZoom] = useState(initial?.zoom ?? 1);
   const [off, setOff] = useState({ x: 0, y: 0 });
+  const [rot, setRot] = useState(((initial?.rot ?? 0) % 360 + 360) % 360);
   const drag = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
 
   // Cria o link da imagem dentro do efeito: no modo dev o React monta duas vezes e
@@ -68,16 +69,33 @@ export function ImageCropper({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [onCancel]);
 
-  const base = img ? Math.max(frame.w / img.naturalWidth, frame.h / img.naturalHeight) : 1;
+  // Tamanho da imagem como aparece (deitada troca largura e altura).
+  const side = (r: number) => r === 90 || r === 270;
+  const dims = (r: number) => (img ? (side(r) ? { w: img.naturalHeight, h: img.naturalWidth } : { w: img.naturalWidth, h: img.naturalHeight }) : { w: 1, h: 1 });
+  const baseFor = (r: number) => (img ? Math.max(frame.w / dims(r).w, frame.h / dims(r).h) : 1);
+  const base = baseFor(rot);
   const scale = base * zoom;
-  const dw = img ? img.naturalWidth * scale : 0;
-  const dh = img ? img.naturalHeight * scale : 0;
-  const clamp = (o: { x: number; y: number }, s = scale) => {
+  // Tamanho do elemento (sem girar) e da caixa que ele ocupa já girado.
+  const iw = img ? img.naturalWidth * scale : 0;
+  const ih = img ? img.naturalHeight * scale : 0;
+  const dw = side(rot) ? ih : iw;
+  const dh = side(rot) ? iw : ih;
+  const clamp = (o: { x: number; y: number }, s = scale, r = rot) => {
     if (!img) return o;
-    const mx = Math.max(0, (img.naturalWidth * s - frame.w) / 2);
-    const my = Math.max(0, (img.naturalHeight * s - frame.h) / 2);
+    const mx = Math.max(0, (dims(r).w * s - frame.w) / 2);
+    const my = Math.max(0, (dims(r).h * s - frame.h) / 2);
     return { x: Math.min(mx, Math.max(-mx, o.x)), y: Math.min(my, Math.max(-my, o.y)) };
   };
+
+  /** Gira 90 graus; o ponto no centro acompanha o giro. */
+  function rotate(dir: 1 | -1) {
+    const next = (rot + dir * 90 + 360) % 360;
+    const s = baseFor(next) * zoom;
+    const o = dir === 1 ? { x: -off.y, y: off.x } : { x: off.y, y: -off.x };
+    const k = s / scale;
+    setRot(next);
+    setOff(clamp({ x: o.x * k, y: o.y * k }, s, next));
+  }
 
   function setZoomClamped(z: number) {
     const next = Math.min(3, Math.max(1, z));
@@ -100,16 +118,18 @@ export function ImageCropper({
     if (onFrame) {
       // Posição relativa (0 a 1) dentro da sobra da imagem: em qualquer formato de quadro nunca sobra borda vazia.
       const pos = (o: number, size: number, box: number) => (size - box > 0.5 ? Math.min(1, Math.max(0, 0.5 - o / (size - box))) : 0.5);
-      return onFrame({ x: pos(off.x, dw, frame.w), y: pos(off.y, dh, frame.h), zoom });
+      return onFrame({ x: pos(off.x, dw, frame.w), y: pos(off.y, dh, frame.h), zoom, rot });
     }
     const canvas = document.createElement('canvas');
     canvas.width = frame.outW;
     canvas.height = frame.outH;
     const ctx = canvas.getContext('2d')!;
-    const sx = -((frame.w - dw) / 2 + off.x) / scale;
-    const sy = -((frame.h - dh) / 2 + off.y) / scale;
+    // Mesmo desenho da tela, na escala da saída: centro do quadro + deslocamento, giro e a imagem centrada.
+    const k = frame.outW / frame.w;
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(img, sx, sy, frame.w / scale, frame.h / scale, 0, 0, frame.outW, frame.outH);
+    ctx.translate(frame.outW / 2 + off.x * k, frame.outH / 2 + off.y * k);
+    ctx.rotate((rot * Math.PI) / 180);
+    ctx.drawImage(img, (-iw * k) / 2, (-ih * k) / 2, iw * k, ih * k);
     const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/webp', 0.92));
     if (!blob) return;
     onApply(new File([blob], `${kind}.webp`, { type: 'image/webp' }));
@@ -151,12 +171,14 @@ export function ImageCropper({
                 setImg(el);
                 // Reabre no enquadramento salvo.
                 if (initial) {
-                  const s = Math.max(frame.w / el.naturalWidth, frame.h / el.naturalHeight) * zoom;
-                  setOff({ x: (0.5 - initial.x) * (el.naturalWidth * s - frame.w), y: (0.5 - initial.y) * (el.naturalHeight * s - frame.h) });
+                  const w = side(rot) ? el.naturalHeight : el.naturalWidth;
+                  const h = side(rot) ? el.naturalWidth : el.naturalHeight;
+                  const s = Math.max(frame.w / w, frame.h / h) * zoom;
+                  setOff({ x: (0.5 - initial.x) * (w * s - frame.w), y: (0.5 - initial.y) * (h * s - frame.h) });
                 }
               }}
               className="pointer-events-none absolute top-1/2 left-1/2 max-w-none"
-              style={{ width: dw || undefined, height: dh || undefined, transform: `translate(calc(-50% + ${off.x}px), calc(-50% + ${off.y}px))`, opacity: img ? 1 : 0 }}
+              style={{ width: iw || undefined, height: ih || undefined, transform: `translate(calc(-50% + ${off.x}px), calc(-50% + ${off.y}px)) rotate(${rot}deg)`, opacity: img ? 1 : 0 }}
             />
             )}
             {/* Área de corte: o resto fica escurecido. */}
@@ -176,7 +198,7 @@ export function ImageCropper({
             )}
           </div>
 
-          <div className="mx-auto mt-4 flex max-w-[360px] items-center gap-3 text-muted">
+          <div className="mx-auto mt-4 flex max-w-[420px] items-center gap-3 text-muted">
             <button onClick={() => setZoomClamped(zoom - 0.2)} title="Diminuir" className="rounded p-1 hover:text-fg">
               <Icons.ZoomOut size={18} />
             </button>
@@ -193,6 +215,13 @@ export function ImageCropper({
             <button onClick={() => setZoomClamped(zoom + 0.2)} title="Aumentar" className="rounded p-1 hover:text-fg">
               <Icons.ZoomIn size={18} />
             </button>
+            <span className="mx-1 h-5 w-px bg-edge" />
+            <button onClick={() => rotate(-1)} title="Girar para a esquerda" className="rounded p-1 hover:text-fg">
+              <Icons.RotateLeft size={18} />
+            </button>
+            <button onClick={() => rotate(1)} title="Girar para a direita" className="rounded p-1 hover:text-fg">
+              <Icons.RotateRight size={18} />
+            </button>
           </div>
         </div>
 
@@ -201,6 +230,7 @@ export function ImageCropper({
             onClick={() => {
               setZoom(1);
               setOff({ x: 0, y: 0 });
+              setRot(0);
             }}
             className="text-sm text-soft hover:text-fg hover:underline"
           >

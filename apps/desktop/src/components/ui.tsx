@@ -502,6 +502,8 @@ export const Icons = {
   ArrowLeft: icon(L.ArrowLeft),
   ZoomIn: icon(L.ZoomIn),
   ZoomOut: icon(L.ZoomOut),
+  RotateLeft: icon(L.RotateCcw),
+  RotateRight: icon(L.RotateCw),
   Fullscreen: icon(L.Maximize),
   ExitFullscreen: icon(L.Minimize),
   UserMinus: icon(L.UserMinus),
