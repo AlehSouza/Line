@@ -3,8 +3,10 @@
 import type { ChannelLook } from '@line/shared';
 import { useRef, useState } from 'react';
 import { api, fileUrl } from '@/lib/api';
+import { FramedImage, joinCallImage, splitCallImage } from './CallLook';
 import { ColorPicker } from './ColorPicker';
 import { showError } from './Dialogs';
+import { ImageCropper, type CropFrame } from './ImageCropper';
 import { cx, Icons, Slider } from './ui';
 
 /** Intensidade da cor por cima quando ninguém escolheu ainda. */
@@ -17,17 +19,7 @@ export function ChannelBackdrop({ look }: { look: ChannelLook | null | undefined
   const opacity = (look.opacity ?? DEFAULT_LOOK_OPACITY) / 100;
   return (
     <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden bg-rail">
-      {look.image && (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src={fileUrl(look.image)}
-          alt=""
-          draggable={false}
-          // Imagem que não carrega (arquivo sumiu do servidor) não mostra o ícone de quebrada.
-          onError={(e) => (e.currentTarget.style.display = 'none')}
-          className="absolute inset-0 h-full w-full object-cover"
-        />
-      )}
+      {look.image && <FramedImage image={look.image} />}
       {look.color && opacity > 0 && <span className="absolute inset-0" style={{ background: look.color, opacity }} />}
     </div>
   );
@@ -36,6 +28,8 @@ export function ChannelBackdrop({ look }: { look: ChannelLook | null | undefined
 /** Aba "Personalização" do Editar canal (voz): papel de parede, cor da sobreposição e intensidade. */
 export function ChannelLookEditor({ look, onChange, title }: { look: ChannelLook | null; onChange: (look: ChannelLook | null) => void; title: string }) {
   const [uploading, setUploading] = useState(false);
+  /** Imagem aberta no editor (mover e zoom) antes de enviar. */
+  const [cropping, setCropping] = useState<{ file: File; src?: string; frame?: CropFrame } | null>(null);
   const file = useRef<HTMLInputElement>(null);
   const color = look?.color ?? null;
   const opacity = look?.opacity ?? DEFAULT_LOOK_OPACITY;
@@ -44,14 +38,32 @@ export function ChannelLookEditor({ look, onChange, title }: { look: ChannelLook
     onChange(next.image || next.color ? next : null);
   }
 
-  async function upload(f: File) {
+  /** Escolheu uma imagem: abre o editor para mover e dar zoom. */
+  function pick(f: File) {
     if (!f.type.startsWith('image/') || f.type === 'image/svg+xml') return showError(new Error('Escolha uma imagem (PNG, JPG, GIF ou WebP).'));
     if (f.size > 8 * 1024 * 1024) return showError(new Error('A imagem precisa ter até 8 MB.'));
+    setCropping({ file: f });
+  }
+
+  /** Reabre o editor com o papel de parede atual, no enquadramento salvo. */
+  async function adjust() {
+    if (!look?.image) return;
+    try {
+      const { src, frame } = splitCallImage(look.image);
+      const blob = await (await fetch(fileUrl(src))).blob();
+      setCropping({ file: new File([blob], 'fundo', { type: blob.type || 'image/webp' }), src, frame: frame ?? undefined });
+    } catch (e) {
+      showError(e);
+    }
+  }
+
+  /** Envia a imagem original (só se for nova) e guarda o enquadramento junto. */
+  async function apply(c: { file: File; src?: string }, frame: CropFrame) {
     setUploading(true);
     try {
-      const a = await api.uploadAttachment(f, f.name || 'imagem');
+      const src = c.src ?? (await api.uploadAttachment(c.file, c.file.name || 'imagem')).url;
       // Primeira imagem já vem com um véu escuro para os quadros e textos continuarem legíveis.
-      change({ ...look, image: a.url, color: look?.color ?? DEFAULT_LOOK_COLOR, opacity });
+      change({ ...look, image: joinCallImage(src, frame), color: look?.color ?? DEFAULT_LOOK_COLOR, opacity });
     } catch (e) {
       showError(e);
     } finally {
@@ -98,6 +110,16 @@ export function ChannelLookEditor({ look, onChange, title }: { look: ChannelLook
           {look?.image && (
             <button
               type="button"
+              disabled={uploading}
+              onClick={() => void adjust()}
+              className="flex items-center gap-1.5 rounded-lg border border-edge px-3 py-1.5 text-sm font-semibold text-soft hover:bg-raise disabled:opacity-50"
+            >
+              <Icons.ZoomIn size={15} /> Ajustar imagem
+            </button>
+          )}
+          {look?.image && (
+            <button
+              type="button"
               onClick={() => change({ ...look, image: null })}
               className="rounded-lg border border-edge px-3 py-1.5 text-sm font-semibold text-soft hover:bg-raise"
             >
@@ -114,9 +136,24 @@ export function ChannelLookEditor({ look, onChange, title }: { look: ChannelLook
           onChange={(e) => {
             const f = e.target.files?.[0];
             e.target.value = '';
-            if (f) void upload(f);
+            if (f) pick(f);
           }}
         />
+        {cropping && (
+          <ImageCropper
+            file={cropping.file}
+            kind="voiceBg"
+            initial={cropping.frame}
+            onCancel={() => setCropping(null)}
+            onApply={() => {}}
+            onFrame={(f) => {
+              const c = cropping;
+              setCropping(null);
+              void apply(c, f);
+            }}
+            overlay={<span className="max-w-[440px] truncate text-xl font-bold text-white drop-shadow">{title}</span>}
+          />
+        )}
       </div>
 
       <div>

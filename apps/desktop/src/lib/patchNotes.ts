@@ -53,6 +53,18 @@ export type PatchNote = {
 
 export const PATCH_NOTES: PatchNote[] = [
   {
+    id: '2026-12-06',
+    title: 'Papel de parede do canal de voz no lugar certo',
+    intro: 'O fundo do canal de voz agora fica exatamente como você quer.',
+    highlights: [
+      {
+        icon: 'image',
+        title: 'Ajuste o papel de parede do canal',
+        text: 'Ao escolher a imagem do canal de voz, você pode arrastar e dar zoom, igual à capa do perfil, e as imagens animadas continuam animadas. Use "Ajustar imagem" a qualquer momento para reenquadrar.',
+      },
+    ],
+  },
+  {
     id: '2026-12-05',
     title: 'Seu fundo na chamada do jeito certo',
     intro: 'Agora dá para enquadrar a imagem do seu cartão na chamada de voz antes de entrar.',

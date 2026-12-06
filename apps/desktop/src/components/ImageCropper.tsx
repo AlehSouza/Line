@@ -15,6 +15,8 @@ const FRAMES = {
   serverBanner: { w: 480, h: 270, outW: 960, outH: 540, radius: 12 },
   /** Fundo do cartão na chamada de voz (quadro 16:9, com a foto fixa no centro). */
   callBg: { w: 480, h: 270, outW: 1280, outH: 720, radius: 12 },
+  /** Papel de parede do canal de voz (área da chamada, 16:9). */
+  voiceBg: { w: 480, h: 270, outW: 1920, outH: 1080, radius: 12 },
 };
 export type CropKind = keyof typeof FRAMES;
 /** Enquadramento: ponto da imagem que fica no centro, de 0 a 1 (x, y; 0,5 = meio), e zoom (1 a 3). */

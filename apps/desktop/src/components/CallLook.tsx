@@ -44,7 +44,7 @@ export function splitCallImage(image: string): { src: string; frame: CropFrame |
   if (m[1] === 'c') return { src: src!, frame: { x: 0.5, y: 0.5, zoom } };
   return { src: src!, frame: { x: n(m[2]!, 0, 1), y: n(m[3]!, 0, 1), zoom } };
 }
-function joinCallImage(src: string, f: CropFrame): string {
+export function joinCallImage(src: string, f: CropFrame): string {
   const r = (v: number) => Math.round(v * 1000) / 1000;
   return `${src}#p=${r(f.x)},${r(f.y)},${r(f.zoom)}`;
 }
@@ -68,21 +68,28 @@ export function CallLookLayers({ look }: { look: CallLook | null }) {
 
 /** Imagem de fundo com o enquadramento escolhido (posição e zoom), em qualquer tamanho de quadro. */
 function CallBgImage({ image }: { image: string }) {
-  const { src, frame } = splitCallImage(image);
   return (
     <span className="pointer-events-none absolute inset-0 overflow-hidden" style={{ opacity: LAYER_OPACITY }}>
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        src={fileUrl(src)}
-        alt=""
-        draggable={false}
-        // Imagem que não carrega (arquivo sumiu do servidor) não mostra o ícone de quebrada.
-        onError={(e) => (e.currentTarget.style.display = 'none')}
-        className="absolute inset-0 h-full w-full object-cover"
-        // Posição pela sobra da imagem + zoom a partir do mesmo ponto: cobre o quadro inteiro em qualquer formato.
-        style={frame ? { objectPosition: `${frame.x * 100}% ${frame.y * 100}%`, transform: `scale(${frame.zoom})`, transformOrigin: `${frame.x * 100}% ${frame.y * 100}%` } : undefined}
-      />
+      <FramedImage image={image} />
     </span>
+  );
+}
+
+/** Imagem que cobre o pai inteiro com o enquadramento salvo no endereço (#p=x,y,zoom). */
+export function FramedImage({ image }: { image: string }) {
+  const { src, frame } = splitCallImage(image);
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={fileUrl(src)}
+      alt=""
+      draggable={false}
+      // Imagem que não carrega (arquivo sumiu do servidor) não mostra o ícone de quebrada.
+      onError={(e) => (e.currentTarget.style.display = 'none')}
+      className="absolute inset-0 h-full w-full object-cover"
+      // Posição pela sobra da imagem + zoom a partir do mesmo ponto: cobre o quadro inteiro em qualquer formato.
+      style={frame ? { objectPosition: `${frame.x * 100}% ${frame.y * 100}%`, transform: `scale(${frame.zoom})`, transformOrigin: `${frame.x * 100}% ${frame.y * 100}%` } : undefined}
+    />
   );
 }
 
