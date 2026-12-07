@@ -405,14 +405,14 @@ pub async fn screen_start(
         .map_err(|_| "o WebView2 não respondeu".to_string())??;
 
     let fps = fps.clamp(5, 60);
-    let started = Instant::now();
+    let epoch = Instant::now();
     let flags = Flags {
         window: window.clone(),
         session,
         shared: Shared { ptr, slot_size },
         frame_gap: Duration::from_micros(1_000_000 / fps as u64),
         fps,
-        started,
+        started: epoch,
     };
     let border = if GraphicsCaptureApi::is_border_settings_supported().unwrap_or(false) {
         DrawBorderSettings::WithoutBorder
@@ -466,11 +466,11 @@ pub async fn screen_start(
         let w = window.clone();
         std::thread::spawn(move || {
             if let Err(err) = crate::loopback::run(target_pid, include, &stop, |chunk, _| {
-                // Mesmo relógio dos quadros (`started` da sessão): a página compara quanto o vídeo
+                // Mesmo relógio dos quadros (`epoch` da sessão): a página compara quanto o vídeo
                 // demora a chegar a mais que o som e segura o som esse tanto (sincronia).
                 // f32 estéreo = 8 bytes por amostra; o carimbo é o começo do pedaço.
                 let dur = (chunk.len() / 8) as u64 * 1_000_000 / 48_000;
-                let ts = (started.elapsed().as_micros() as u64).saturating_sub(dur);
+                let ts = (epoch.elapsed().as_micros() as u64).saturating_sub(dur);
                 let data = base64::engine::general_purpose::STANDARD.encode(chunk);
                 post(
                     &w,
