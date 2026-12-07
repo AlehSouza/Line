@@ -80,6 +80,11 @@ impl GpuFrame {
             Usage: D3D11_VIDEO_USAGE_OPTIMAL_QUALITY,
         };
         unsafe {
+            // O jogo usa a mesma placa: o trabalho da captura (cópia, redução, conversão) entra com
+            // prioridade abaixo do jogo, para a transmissão não roubar quadros dele.
+            if let Ok(dxgi) = device.cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice>() {
+                let _ = dxgi.SetGPUThreadPriority(-4);
+            }
             let en = vdev.CreateVideoProcessorEnumerator(&content)?;
             let vp = vdev.CreateVideoProcessor(&en, 0)?;
             let copy = texture(device, src.0, src.1, format, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0)?;

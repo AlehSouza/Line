@@ -162,6 +162,8 @@ struct Capture {
     /// Quando o próximo quadro pode sair. Avança de `frame_gap` em `frame_gap` (não a partir do
     /// último aceito), senão num monitor de 144Hz os 60fps viravam ~48fps.
     next: Option<Instant>,
+    /// Prioridade da thread da captura já baixada.
+    lowered: bool,
 }
 
 /// `PostWebMessageAsJson` na thread principal (o WebView2 só aceita chamadas de lá).
@@ -178,10 +180,18 @@ impl GraphicsCaptureApiHandler for Capture {
     type Error = String;
 
     fn new(ctx: Context<Flags>) -> Result<Self, String> {
-        Ok(Self { flags: ctx.flags, gpu: None, gpu_off: false, next: None })
+        Ok(Self { flags: ctx.flags, gpu: None, gpu_off: false, next: None, lowered: false })
     }
 
     fn on_frame_arrived(&mut self, frame: &mut Frame, _: InternalCaptureControl) -> Result<(), String> {
+        if !self.lowered {
+            self.lowered = true;
+            // O jogo vem primeiro: a thread da captura cede o processador quando ele aperta.
+            unsafe {
+                use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            }
+        }
         let now = Instant::now();
         // Respeita o fps escolhido (o Windows manda quadros na taxa do monitor).
         if let Some(next) = self.next {
@@ -395,13 +405,14 @@ pub async fn screen_start(
         .map_err(|_| "o WebView2 não respondeu".to_string())??;
 
     let fps = fps.clamp(5, 60);
+    let started = Instant::now();
     let flags = Flags {
         window: window.clone(),
         session,
         shared: Shared { ptr, slot_size },
         frame_gap: Duration::from_micros(1_000_000 / fps as u64),
         fps,
-        started: Instant::now(),
+        started,
     };
     let border = if GraphicsCaptureApi::is_border_settings_supported().unwrap_or(false) {
         DrawBorderSettings::WithoutBorder
@@ -409,10 +420,11 @@ pub async fn screen_start(
         DrawBorderSettings::Default
     };
     let interval = if GraphicsCaptureApi::is_minimum_update_interval_supported().unwrap_or(false) {
-        // Metade do intervalo: o ritmo certo quem dá é o `next` do on_frame_arrived. Com o intervalo
+        // 3/4 do intervalo: o ritmo certo quem dá é o `next` do on_frame_arrived. Com o intervalo
         // exato, o Windows conta a partir do último quadro entregue e qualquer atraso pequeno
-        // pulava o seguinte inteiro (60 fps viravam 40 a 48).
-        MinimumUpdateIntervalSettings::Custom(Duration::from_micros(500_000 / fps as u64))
+        // pulava o seguinte inteiro (60 fps viravam 40 a 48). Com a metade, num monitor de 240 Hz
+        // o Windows copiava 120 quadros por segundo para nós, gastando placa de vídeo do jogo à toa.
+        MinimumUpdateIntervalSettings::Custom(Duration::from_micros(750_000 / fps as u64))
     } else {
         MinimumUpdateIntervalSettings::Default
     };
@@ -453,7 +465,12 @@ pub async fn screen_start(
         let stop = audio_stop.clone();
         let w = window.clone();
         std::thread::spawn(move || {
-            if let Err(err) = crate::loopback::run(target_pid, include, &stop, |chunk, ts| {
+            if let Err(err) = crate::loopback::run(target_pid, include, &stop, |chunk, _| {
+                // Mesmo relógio dos quadros (`started` da sessão): a página compara quanto o vídeo
+                // demora a chegar a mais que o som e segura o som esse tanto (sincronia).
+                // f32 estéreo = 8 bytes por amostra; o carimbo é o começo do pedaço.
+                let dur = (chunk.len() / 8) as u64 * 1_000_000 / 48_000;
+                let ts = (started.elapsed().as_micros() as u64).saturating_sub(dur);
                 let data = base64::engine::general_purpose::STANDARD.encode(chunk);
                 post(
                     &w,

@@ -352,6 +352,8 @@ keys:
 room:
   empty_timeout: 60
   departure_timeout: 20
+  # Vídeo e som de quem transmite no mesmo grupo: quem assiste vê e ouve juntos (sincronia).
+  sync_streams: true
 logging:
   level: warn
 LK

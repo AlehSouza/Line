@@ -290,6 +290,14 @@ export async function startNativeScreen(
     // Memória de outra captura (a nova, na troca de qualidade/janela): não é desta, não guarda.
   };
 
+  // Sincronia: o quadro passa pela placa de vídeo antes de chegar aqui e o som não. Mede quanto o
+  // quadro demora a mais (os dois carimbos vêm do mesmo relógio do Rust) e segura o som esse tanto,
+  // senão quem assiste ouve o jogo antes de ver.
+  let videoLag: number | null = null;
+  let audioLag: number | null = null;
+  let audioDue = 0;
+  const smooth = (prev: number | null, sample: number) => (prev === null ? sample : prev + (sample - prev) * 0.05);
+
   const onMessage = (e: WebviewMessageEvent) => {
     const m = e.data as {
       lineScreen?: string;
@@ -312,8 +320,10 @@ export async function startNativeScreen(
       return;
     }
     if (m.session !== session) return;
+    const arrived = (e as unknown as { timeStamp?: number }).timeStamp || performance.now();
     if (m.lineScreen === 'frame') {
       if (!buffer) return;
+      videoLag = smooth(videoLag, arrived * 1000 - m.ts);
       const flags = new Uint32Array(buffer, 0, layout.header / 4);
       if (last && (m.w < 100 || m.h < 100)) {
         flags[m.slot] = 0;
@@ -391,8 +401,17 @@ export async function startNativeScreen(
         timestamp: m.ts,
         data: bytes,
       });
-      if ((audioWriter.desiredSize ?? 1) <= 0) data.close();
-      else void audioWriter.write(data).catch(() => data.close());
+      audioLag = smooth(audioLag, arrived * 1000 - m.ts);
+      const hold = videoLag === null ? 0 : Math.max(0, Math.min(300_000, videoLag - audioLag)) / 1000;
+      const now = performance.now();
+      const due = Math.max(arrived + hold, audioDue);
+      audioDue = due;
+      const write = () => {
+        if (stopped || (audioWriter.desiredSize ?? 1) <= 0) data.close();
+        else void audioWriter.write(data).catch(() => data.close());
+      };
+      if (due - now < 2) write();
+      else setTimeout(write, due - now);
     } else if (m.lineScreen === 'ended') {
       // Janela fechada: segura a imagem em "pausada" enquanto quem chamou decide (ex.: seguir o jogo).
       pause();

@@ -540,6 +540,14 @@ let rawMic: MediaStream | null = null;
 /** O que vai para os outros: o microfone já com o supressor de ruído (ou o cru, se desligado). */
 let mic: MediaStream | null = null;
 const peers = new Map<string, Peer>();
+/**
+ * Microfone e câmera saem juntos no mesmo "stream" para os outros. É assim que o WebRTC de quem
+ * recebe sabe que são da mesma pessoa e segura a voz até o vídeo chegar (sincronia de lábios):
+ * com streams separados a voz chegava antes da imagem. O id dele é o anunciado como cameraStreamId.
+ */
+let avSyncStream: MediaStream | null = null;
+const avSync = () => (avSyncStream ??= new MediaStream());
+const cameraAnnounceId = (camera: MediaStream | null) => (camera ? avSync().id : null);
 const audioEls = new Map<string, HTMLAudioElement>();
 
 // ---------- sons da chamada ----------
@@ -1024,7 +1032,7 @@ async function rejoin(channelId: string) {
   setV({ connecting: false });
   // Reenvia câmera/tela se já estavam ligadas (reconexão).
   const { camera, screen } = getV();
-  if (camera || screen) socket.emit('voice:state', { cameraStreamId: camera?.id ?? null, screenStreamId: screenAnnounceId(screen) });
+  if (camera || screen) socket.emit('voice:state', { cameraStreamId: cameraAnnounceId(camera), screenStreamId: screenAnnounceId(screen) });
   for (const p of res.peers) if (!peers.has(p.userId)) createPeer(p.userId);
   startSpeakingLoop();
   startStatsLoop();
@@ -1764,7 +1772,7 @@ export function startCamera(raw: MediaStream) {
   const stream = wrapCamera(raw);
   setV({ camera: stream });
   addStreamToPeers(stream);
-  socket?.emit('voice:state', { cameraStreamId: stream.id });
+  socket?.emit('voice:state', { cameraStreamId: cameraAnnounceId(stream) });
 }
 
 export async function toggleCamera() {
@@ -1805,7 +1813,7 @@ export async function toggleCamera() {
     const stream = wrapCamera(raw);
     setV({ camera: stream });
     addStreamToPeers(stream);
-    socket?.emit('voice:state', { cameraStreamId: stream.id });
+    socket?.emit('voice:state', { cameraStreamId: cameraAnnounceId(stream) });
   } catch (err) {
     setV({ error: (err as Error).name === 'NotAllowedError' ? 'Sem permissão para usar a câmera.' : 'Não foi possível abrir a câmera.' });
   } finally {
@@ -2421,7 +2429,7 @@ function createPeer(peerId: string): Peer {
     track.onended = onGone;
   };
 
-  if (mic) for (const t of mic.getTracks()) preferRed(pc, pc.addTrack(t, mic));
+  if (mic) for (const t of mic.getTracks()) preferRed(pc, pc.addTrack(t, avSync()));
   const { camera, screen } = getV();
   if (camera) addStream(pc, camera);
   if (screen && watchers.has(peerId) && !screenViaSfu) addStream(pc, screen);
@@ -3012,7 +3020,8 @@ function addStream(pc: RTCPeerConnection, stream: MediaStream) {
   const isScreen = stream === getV().screen;
   for (const track of stream.getTracks()) {
     if (!isScreen || track.kind !== 'video') {
-      const sender = pc.addTrack(track, stream);
+      // Câmera vai no stream do microfone (sincronia); o áudio da tela fica com a tela.
+      const sender = pc.addTrack(track, isScreen ? stream : avSync());
       if (track.kind === 'video') void tuneCameraSender(sender);
       continue;
     }

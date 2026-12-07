@@ -53,6 +53,30 @@ export type PatchNote = {
 
 export const PATCH_NOTES: PatchNote[] = [
   {
+    id: '2026-12-07',
+    title: 'Som e imagem juntos nas chamadas',
+    intro: 'Voz, câmera e transmissão agora chegam no mesmo tempo, e transmitir pesa menos no seu jogo.',
+    highlights: [
+      {
+        icon: 'eye',
+        title: 'Voz e câmera em sincronia',
+        text: 'Com a câmera ligada, a voz de quem fala chega junto com o movimento da boca, sem aquela sensação de som adiantado.',
+      },
+      {
+        icon: 'monitor',
+        title: 'Som do jogo junto com a imagem',
+        text: 'Na transmissão de tela, o som do jogo ou do app que você compartilha chega para quem assiste no mesmo momento da imagem.',
+      },
+    ],
+    improvements: [
+      {
+        icon: 'zap',
+        title: 'Transmitir pesa menos no jogo',
+        text: 'Enquanto você transmite, o jogo passa na frente e a transmissão usa menos do seu computador, para o FPS cair bem menos.',
+      },
+    ],
+  },
+  {
     id: '2026-12-06',
     title: 'Papel de parede do canal de voz no lugar certo',
     intro: 'O fundo do canal de voz agora fica exatamente como você quer.',
