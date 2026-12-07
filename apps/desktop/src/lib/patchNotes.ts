@@ -68,6 +68,13 @@ export const PATCH_NOTES: PatchNote[] = [
         text: 'Foto do perfil, capa, fundo do cartão na chamada e papel de parede do canal de voz agora podem ser girados no editor, com os botões ao lado do zoom. A foto que saiu de lado fica em pé num clique.',
       },
     ],
+    fixes: [
+      {
+        icon: 'eye',
+        title: 'Sua atividade fica só com você quando quiser',
+        text: 'Ao desligar "Compartilhar minha atividade", o jogo que você está jogando some na hora da Atividade e do perfil para todo mundo, inclusive para quem já estava vendo. O mesmo vale ao esconder um servidor ou um jogo.',
+      },
+    ],
   },
   {
     id: '2026-12-05',

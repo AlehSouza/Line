@@ -86,12 +86,13 @@ impl Q<'_> {
 
     /// `viewer` pode ver a atividade de `owner`? Amigos sempre (se compartilha); senão, precisa de
     /// um servidor em comum liberado.
+    /// A própria pessoa vê o mesmo que os outros: com a atividade desligada, some para todos.
     pub fn activity_visible(&self, owner: &str, viewer: &str, s: &ActivitySettings) -> bool {
-        if owner == viewer {
-            return true;
-        }
         if !s.share {
             return false;
+        }
+        if owner == viewer {
+            return true;
         }
         if self.are_friends(owner, viewer) {
             return true;

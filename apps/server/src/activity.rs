@@ -224,14 +224,19 @@ impl App {
     /// Avisa a própria pessoa e quem pode ver a atividade dela.
     pub fn broadcast_activity(&self, q: &crate::store::Q, user_id: &str) {
         let payload = self.activity_payload(q, user_id);
+        let hidden = json!({ "userId": user_id, "game": null });
         let settings = q.activity_settings(user_id);
-        let mut to: Vec<String> = q
+        // Quem não pode ver também recebe o aviso (sem o jogo), para tirar da tela o que já
+        // estava aparecendo antes de a pessoa desligar a atividade ou esconder um servidor.
+        let (mut to, others): (Vec<String>, Vec<String>) = q
             .audience_of(user_id)
             .into_iter()
-            .filter(|v| q.activity_visible(user_id, v, &settings))
-            .collect();
+            .partition(|v| q.activity_visible(user_id, v, &settings));
         to.push(user_id.to_string());
         self.to_users(&to, "activity:update", &payload);
+        if !others.is_empty() {
+            self.to_users(&others, "activity:update", &hidden);
+        }
     }
 
     /// Fecha a sessão de jogo aberta (soma o tempo). Devolve true se havia jogo.
@@ -309,7 +314,7 @@ impl App {
                     .entry(id.to_string())
                     .or_insert_with(|| q.activity_settings(id))
                     .clone();
-                s.share && q.activity_servers(id, &s).iter().any(|x| x == server_id) || id == me
+                s.share && (id == me || q.activity_servers(id, &s).iter().any(|x| x == server_id))
             };
         let mut rest = vec![];
         for id in &members {
