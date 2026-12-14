@@ -180,7 +180,8 @@ pub fn router(app: Arc<App>, socket_layer: SocketIoLayer) -> Router {
         )
         .route(
             "/attachments",
-            post(upload_attachment).layer(DefaultBodyLimit::max(MAX_UPLOAD)),
+            // Sem limite no corpo: o tamanho é conferido no envio (administradores não têm limite).
+            post(upload_attachment).layer(DefaultBodyLimit::disable()),
         )
         .route("/attachments/{id}/access", get(attachment_access))
         .route("/attachments/{id}/{name}", get(serve_attachment))
@@ -3385,11 +3386,23 @@ pub(crate) async fn upload_attachment(State(app): S, Me(me): Me, headers: Header
         .filter(|m| *m != mime::APPLICATION_OCTET_STREAM)
         .unwrap_or_else(|| mime_guess(&filename));
 
+    // Administradores do Line não têm limite de tamanho nem cota diária.
+    let admin = app.is_admin(&me);
+    let max_size = if admin { u64::MAX } else { MAX_UPLOAD as u64 };
+    let too_large = || ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "Arquivo grande demais (máximo 100 MB)");
+    let declared = headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if declared.is_some_and(|n| n > max_size) {
+        return Err(too_large());
+    }
     // Cota diária por usuário, para ninguém encher o disco do servidor.
-    let quota_left = app
-        .upload_quota
-        .max
-        .saturating_sub(app.upload_quota.used(&me));
+    let quota_left = if admin {
+        u64::MAX
+    } else {
+        app.upload_quota.max.saturating_sub(app.upload_quota.used(&me))
+    };
     let over_quota = || {
         ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
@@ -3416,14 +3429,15 @@ pub(crate) async fn upload_attachment(State(app): S, Me(me): Me, headers: Header
             Err(_) => {
                 drop(file);
                 let _ = tokio::fs::remove_file(&path).await;
-                return Err(ApiError::new(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "too_large",
-                    "Arquivo grande demais (máximo 100 MB)",
-                ));
+                return Err(internal("O envio do arquivo foi interrompido"));
             }
         };
         size += chunk.len();
+        if size as u64 > max_size {
+            drop(file);
+            let _ = tokio::fs::remove_file(&path).await;
+            return Err(too_large());
+        }
         if size as u64 > quota_left {
             drop(file);
             let _ = tokio::fs::remove_file(&path).await;

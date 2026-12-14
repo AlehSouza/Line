@@ -12,6 +12,7 @@ import { messageLink } from '@/lib/messageLink';
 import { Fragment, type ReactNode, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type Ref, type RefObject } from 'react';
 import { api } from '@/lib/api';
 import { looksNsfw } from '@/lib/nsfw';
+import { useLineAdmin } from '@/lib/lineAdmin';
 import { acceptNsfwChannel, gateOf, loadNsfwOk, oldEnough, useNsfwOk, type Gate } from '@/lib/nsfwGate';
 import { goBack, useNav } from '@/lib/history';
 import { attachmentKind, AttachmentList, formatSize, GRID_MIN, isMedia, MediaGrid } from './Attachments';
@@ -2106,6 +2107,8 @@ export function Composer({ channel, placeholder, ref: handle, onSent }: { channe
   const myPerms = useLine((s) => channelPermsOf(s, channel.id, s.me?.id));
   const canSend = hasPerm(myPerms, Perm.SendMessages);
   const canAttach = hasPerm(myPerms, Perm.AttachFiles);
+  // Administradores do Line enviam arquivos de qualquer tamanho.
+  const noSizeLimit = useLineAdmin();
   const pendingRef = useRef(pending);
   pendingRef.current = pending;
 
@@ -2133,7 +2136,7 @@ export function Composer({ channel, placeholder, ref: handle, onSent }: { channe
         type: file.type,
         progress: 0,
         preview: kind === 'image' || kind === 'video' ? URL.createObjectURL(file) : undefined,
-        error: file.size > MAX_FILE ? 'Maior que 100 MB' : file.size === 0 ? 'Arquivo vazio' : undefined,
+        error: file.size > MAX_FILE && !noSizeLimit ? 'Maior que 100 MB' : file.size === 0 ? 'Arquivo vazio' : undefined,
         checking: (kind === 'image' || kind === 'video') && autoCheck,
       };
       setPending((list) => [...list, item]);

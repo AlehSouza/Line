@@ -146,7 +146,9 @@ $DOMAIN {
 	# Iframes: YouTube, players oficiais de Instagram/TikTok/X/Facebook/Reddit nos links do chat e o captcha.
 	@app path /app /app/*
 	header @app Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://www.youtube.com https://s.ytimg.com https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://www.instagram.com https://www.tiktok.com https://platform.twitter.com https://www.facebook.com https://embed.reddit.com https://challenges.cloudflare.com; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
-	request_body {
+	# Envio de anexos fica de fora: o servidor confere o tamanho (100 MB, administradores sem limite).
+	@bodylimit not path /api/attachments
+	request_body @bodylimit {
 		max_size 110MB
 	}
 	# Atualizações do app desktop (o CI envia instalador + latest.json para cá).

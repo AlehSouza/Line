@@ -66,7 +66,7 @@ import { QuickPollButton, QuickPollCard } from './QuickPoll';
 import { useSounds } from '@/lib/sounds';
 import { EMOJI_FONT } from './EmojiPicker';
 import { api, fileUrl } from '@/lib/api';
-import { PATCH_NOTES } from '@/lib/patchNotes';
+import { useLineAdmin } from '@/lib/lineAdmin';
 import { toast } from './Dialogs';
 import { ScreenStatsPanel } from './ScreenStatsPanel';
 import { toggleScreenStats, useScreenStats } from '@/lib/screenStats';
@@ -628,25 +628,6 @@ function StreamFullscreen({ tile, name, onClose }: { tile: Tile; name: string; o
     </div>,
     document.body,
   );
-}
-
-/** A conta é administradora do Line (a resposta das Novidades já diz isso). Pergunta uma vez só. */
-let lineAdmin: Promise<boolean> | null = null;
-function useLineAdmin() {
-  const [admin, setAdmin] = useState(false);
-  useEffect(() => {
-    if (!PATCH_NOTES[0]) return;
-    lineAdmin ??= api.patchNote(PATCH_NOTES[0].id).then((d) => !!d.admin, () => {
-      lineAdmin = null;
-      return false;
-    });
-    let alive = true;
-    void lineAdmin.then((v) => alive && setAdmin(v));
-    return () => {
-      alive = false;
-    };
-  }, []);
-  return admin;
 }
 
 function TileView({
